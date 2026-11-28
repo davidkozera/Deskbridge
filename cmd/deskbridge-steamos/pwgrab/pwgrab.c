@@ -16,7 +16,12 @@
  *
  * Anything worth telling the person goes to standard error, one line each.
  *
- * Usage: deskbridge-pwgrab [--target NAME] [--fps N]
+ * In Desktop mode on Wayland the screen comes from the desktop's
+ * screen-sharing portal instead, which hands over a private connection to
+ * PipeWire (an open file, passed on by the server) and the number of the
+ * video source to read: --fd and --node.
+ *
+ * Usage: deskbridge-pwgrab [--target NAME | --fd N --node ID] [--fps N]
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -280,13 +285,23 @@ int main(int argc, char *argv[])
 	struct grab g = { 0 };
 	const char *target = "gamescope";
 	int fps = 30;
+	int remote_fd = -1;
+	long node = -1;
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--target") && i + 1 < argc)
 			target = argv[++i];
 		else if (!strcmp(argv[i], "--fps") && i + 1 < argc)
 			{ fps = 0; for (const char *c = argv[++i]; *c >= '0' && *c <= '9'; c++) fps = fps * 10 + (*c - '0'); }
-		else if (!strcmp(argv[i], "--version")) {
+		else if (!strcmp(argv[i], "--fd") && i + 1 < argc) {
+			remote_fd = 0;
+			for (const char *c = argv[++i]; *c >= '0' && *c <= '9'; c++)
+				remote_fd = remote_fd * 10 + (*c - '0');
+		} else if (!strcmp(argv[i], "--node") && i + 1 < argc) {
+			node = 0;
+			for (const char *c = argv[++i]; *c >= '0' && *c <= '9'; c++)
+				node = node * 10 + (*c - '0');
+		} else if (!strcmp(argv[i], "--version")) {
 			pw_init(&argc, &argv);
 			fprintf(stderr, "pipewire library %s (built for %s)\n", pw_get_library_version(), pw_get_headers_version());
 			return 0;
@@ -317,10 +332,28 @@ int main(int argc, char *argv[])
 		PW_KEY_NODE_NAME, "deskbridge",
 		PW_KEY_NODE_DESCRIPTION, "Deskbridge screen sharing",
 		NULL);
+	char node_name[32];
+	if (node >= 0) {
+		snprintf(node_name, sizeof(node_name), "%ld", node);
+		target = node_name;
+	}
 	if (target && *target)
 		pw_properties_set(props, PW_KEY_TARGET_OBJECT, target);
 
-	g.stream = pw_stream_new_simple(pw_main_loop_get_loop(g.loop), "deskbridge", props, &stream_events, &g);
+	if (remote_fd >= 0) {
+		/* The connection the portal handed over, not the usual one. */
+		struct pw_context *context = pw_context_new(pw_main_loop_get_loop(g.loop), NULL, 0);
+		struct pw_core *core = context ? pw_context_connect_fd(context, remote_fd, NULL, 0) : NULL;
+		if (!core) {
+			fprintf(stderr, "error: could not use the PipeWire connection the desktop handed over (%s)\n", strerror(errno));
+			return 3;
+		}
+		g.stream = pw_stream_new(core, "deskbridge", props);
+		if (g.stream)
+			pw_stream_add_listener(g.stream, &g.listener, &stream_events, &g);
+	} else {
+		g.stream = pw_stream_new_simple(pw_main_loop_get_loop(g.loop), "deskbridge", props, &stream_events, &g);
+	}
 	if (!g.stream) {
 		fprintf(stderr, "error: could not reach PipeWire (%s)\n", strerror(errno));
 		return 3;
@@ -349,7 +382,7 @@ int main(int argc, char *argv[])
 			&SPA_FRACTION(0, 1),
 			&SPA_FRACTION(1000, 1)));
 
-	if (pw_stream_connect(g.stream, PW_DIRECTION_INPUT, PW_ID_ANY,
+	if (pw_stream_connect(g.stream, PW_DIRECTION_INPUT, node >= 0 ? (uint32_t)node : PW_ID_ANY,
 			      PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 1) < 0) {
 		fprintf(stderr, "error: could not ask PipeWire for the screen (%s)\n", strerror(errno));
 		return 4;

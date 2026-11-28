@@ -7,9 +7,12 @@ package main
 // A Steam Deck has two quite different faces. In Game mode everything is
 // drawn by gamescope; its picture comes through PipeWire (read by the small
 // helper program, see pwgrab) and it takes input from input devices (see
-// uinput.go). In Desktop mode, set to X11, there is an ordinary X display,
-// which is read and driven directly (see x11.go). This file notices which
-// one is showing, runs the matching pair, and switches when the Deck does.
+// uinput.go). In Desktop mode on Wayland, the default, the desktop shares
+// its screen and takes input through its portals, once someone at the Deck
+// has agreed (see portal.go). In Desktop mode set to X11 there is an
+// ordinary X display, which is read and driven directly (see x11.go). This
+// file notices which is showing, runs the matching pair, and switches when
+// the Deck does.
 //
 // Nothing runs while no client is connected.
 
@@ -179,6 +182,8 @@ func detect() (mode int, display, xauthority string) {
 		return modeGame, "", ""
 	case "x11":
 		return modeDesktopX11, os.Getenv("DISPLAY"), os.Getenv("XAUTHORITY")
+	case "wayland":
+		return modeDesktopWayland, "", ""
 	}
 	entries, _ := os.ReadDir("/proc")
 	uid := os.Getuid()
@@ -264,12 +269,7 @@ func (s *screen) run() {
 		case modeDesktopX11:
 			s.runX11(display, xauthority)
 		case modeDesktopWayland:
-			s.setInput(nil)
-			s.say("Screen: Desktop mode (Wayland), not supported.",
-				"The Steam Deck's Desktop mode is using Wayland, which this server cannot see. Set Desktop mode to X11 "+
-					"(Steam > Settings > System > Enable Developer Mode, then the desktop session setting under Developer) "+
-					"and switch to Desktop mode again. Game mode works as it is.")
-			time.Sleep(2 * time.Second)
+			s.runWayland()
 		default:
 			s.setInput(nil)
 			s.say("Screen: none found.", "The Steam Deck is between modes, or showing something this server does not know. Waiting.")
@@ -380,7 +380,29 @@ func (s *screen) runGame() {
 		s.setInput(in)
 	}
 	defer s.setInput(nil)
+	log.Print("screen: Game mode, reading gamescope through PipeWire")
+	var nudge func()
+	if in != nil {
+		// gamescope only sends a picture when it draws one. A one-pixel
+		// twitch of the pointer makes it draw.
+		nudge = func() {
+			in.mu.Lock()
+			in.settle()
+			in.mouse.emit(evRel, relX, 1)
+			in.mouse.emit(evRel, relX, -1)
+			in.mu.Unlock()
+		}
+	}
+	s.runHelper(modeGame, how, []string{"--target", "gamescope"}, nil, nudge, nil, nil,
+		"If Steam is recording or streaming the game, stop that and reconnect: gamescope gives its picture to one reader in one form at a time.")
+}
 
+// runHelper runs the screen-reading helper and publishes the frames it
+// sends, until the Deck leaves the mode, nobody is watching, the helper
+// stops, or gone (if given) is closed. nudge, if given, is called once if no
+// picture has come after a moment. sized, if given, is told each frame's
+// size.
+func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, nudge func(), sized func(w, h int), gone <-chan struct{}, advice string) {
 	path, err := helperPath()
 	if err != nil {
 		s.say(how, "The screen-reading helper could not be put in place: "+err.Error()+".")
@@ -388,10 +410,13 @@ func (s *screen) runGame() {
 		return
 	}
 	fps := int(min(max(s.fps.Load(), 1), 60))
-	cmd := exec.Command(path, "--target", "gamescope", "--fps", strconv.Itoa(fps))
+	cmd := exec.Command(path, append(args, "--fps", strconv.Itoa(fps))...)
 	cmd.Env = os.Environ()
 	if os.Getenv("XDG_RUNTIME_DIR") == "" {
 		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Getuid()))
+	}
+	if pass != nil {
+		cmd.ExtraFiles = []*os.File{pass} // it becomes the helper's file number 3
 	}
 	out, _ := cmd.StdoutPipe()
 	errs, _ := cmd.StderrPipe()
@@ -400,7 +425,6 @@ func (s *screen) runGame() {
 		time.Sleep(3 * time.Second)
 		return
 	}
-	log.Print("screen: Game mode, reading gamescope through PipeWire")
 	s.say(how, "")
 
 	var lastLine atomic.Pointer[string]
@@ -422,30 +446,26 @@ func (s *screen) runGame() {
 			select {
 			case <-done:
 				return
+			case <-gone:
+				cmd.Process.Signal(syscall.SIGTERM)
+				return
 			case <-time.After(time.Second):
 			}
-			if !s.stillIn(modeGame) || int(min(max(s.fps.Load(), 1), 60)) != fps {
+			if !s.stillIn(mode) || int(min(max(s.fps.Load(), 1), 60)) != fps {
 				cmd.Process.Signal(syscall.SIGTERM)
 				return
 			}
 			if frames.Load() == 0 {
-				// gamescope only sends a picture when it draws one. A
-				// one-pixel twitch of the pointer makes it draw.
-				if !nudged && in != nil && time.Since(started) > 2*time.Second {
+				if !nudged && nudge != nil && time.Since(started) > 2*time.Second {
 					nudged = true
-					in.mu.Lock()
-					in.settle()
-					in.mouse.emit(evRel, relX, 1)
-					in.mouse.emit(evRel, relX, -1)
-					in.mu.Unlock()
+					nudge()
 				}
 				if time.Since(started) > 8*time.Second {
 					why := "no reason was given"
 					if l := lastLine.Load(); l != nil {
 						why = "last heard from the helper: " + *l
 					}
-					s.say(how, "Game mode's picture is not arriving ("+why+"). If Steam is recording or streaming the game, "+
-						"stop that and reconnect: gamescope gives its picture to one reader in one form at a time.")
+					s.say(how, "The picture is not arriving ("+why+"). "+advice)
 				}
 			}
 		}
@@ -470,14 +490,17 @@ func (s *screen) runGame() {
 			break
 		}
 		if frames.Add(1) == 1 {
-			log.Printf("screen: Game mode picture arriving, %dx%d", w, h)
+			log.Printf("screen: picture arriving, %dx%d", w, h)
+		}
+		if sized != nil {
+			sized(w, h)
 		}
 		s.publish(pix, w, h)
 	}
 	close(done)
 	cmd.Process.Kill()
 	err = cmd.Wait()
-	if frames.Load() == 0 && s.stillIn(modeGame) {
+	if frames.Load() == 0 && s.stillIn(mode) {
 		why := "it stopped without saying why"
 		if l := lastLine.Load(); l != nil {
 			why = *l
@@ -486,7 +509,7 @@ func (s *screen) runGame() {
 		if errors.As(err, &exit) && exit.ExitCode() == 127 {
 			why = "it could not be run; the PipeWire library may be missing"
 		}
-		s.say(how, "Game mode's picture could not be read: "+why+".")
+		s.say(how, "The picture could not be read: "+why+".")
 		time.Sleep(3 * time.Second)
 	}
 }

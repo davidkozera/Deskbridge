@@ -165,8 +165,8 @@ func install() {
 	}
 	fmt.Println()
 	fmt.Println("Game mode works as it is.")
-	fmt.Println("Desktop mode must be set to X11: in Steam, Settings > System > Enable Developer Mode,")
-	fmt.Println("then under Settings > Developer choose X11 for the desktop session, and switch to Desktop mode again.")
+	fmt.Println("Desktop mode: the first time a client connects, the Deck asks on its own screen whether to share")
+	fmt.Println("the screen and input. Choose the screen and allow it. (With Desktop mode set to X11 it does not ask.)")
 	fmt.Println("If the client shows no picture, it says why. So does:  " + installedExe() + " status")
 }
 
@@ -190,7 +190,7 @@ func status() {
 	case modeDesktopX11:
 		fmt.Println("The Deck is in Desktop mode (X11), display", display+".")
 	case modeDesktopWayland:
-		fmt.Println("The Deck is in Desktop mode using Wayland, which this server cannot see. Set Desktop mode to X11.")
+		fmt.Println("The Deck is in Desktop mode (Wayland). Sharing needs to be allowed on the Deck's screen when asked.")
 	default:
 		fmt.Println("Neither Game mode nor Desktop mode was found running.")
 	}

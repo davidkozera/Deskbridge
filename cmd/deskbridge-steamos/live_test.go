@@ -66,6 +66,10 @@ func TestLiveServer(t *testing.T) {
 				// The letter A down and up.
 				c.Send(proto.MsgKey, true, []byte{0x41, 0, 0x1E, 0, 0})
 				c.Send(proto.MsgKey, true, []byte{0x41, 0, 0x1E, 0, 2})
+				// A left click there, and the wheel turned one notch away.
+				c.Send(proto.MsgMouseBtn, true, append([]byte{0, 1}, mv...))
+				c.Send(proto.MsgMouseBtn, true, append([]byte{0, 0}, mv...))
+				c.Send(proto.MsgWheel, true, []byte{120, 0, 0})
 			}
 		case proto.MsgNotice:
 			t.Logf("notice %d: %s", p[0], p[1:])

@@ -152,11 +152,22 @@ STEAM DECK (Alpha versions only, for now)
   It installs into your home folder and runs as you, so SteamOS updates
   leave it alone, and it starts by itself whenever the Deck is on.
 
-  Game mode works as it is. Desktop mode must be set to X11: in Steam,
-  Settings > System > Enable Developer Mode, then under Settings >
-  Developer choose X11 for the desktop session, and switch to Desktop
-  mode again. (SteamOS 3.8 uses Wayland by default, which does not let
-  a program see the screen without someone approving it on the Deck.)
+  Game mode works as it is.
+
+  Desktop mode works both ways it can be set:
+  - Wayland, the default since SteamOS 3.8. A program may not see the
+    screen or work the keyboard and mouse there without leave, so the
+    first time a client connects the Deck shows a question on its own
+    screen: choose the screen to share and allow it. Until someone
+    does, the client says it is waiting. The Deck is asked to remember
+    the answer, and when it does it does not ask again; it may still
+    ask again after a restart or a system update, which is the
+    desktop's decision. The remote pointer is part of the picture here,
+    so you see it as well as your own.
+  - X11, chosen in Steam under Settings > System > Enable Developer
+    Mode and then the desktop session setting under Developer. There
+    is no question to answer, so this is the one to use if nobody will
+    be at the Deck.
 
   If there is no picture, the client's pane says why. On the Deck,
     ~/.local/share/deskbridge/deskbridge-steamos status
