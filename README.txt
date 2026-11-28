@@ -148,7 +148,9 @@ STEAM DECK
     2. Open Konsole and run:
          chmod +x ~/Downloads/deskbridge-steamos
          ~/Downloads/deskbridge-steamos install
-       It asks for a password, then prints the addresses to connect to.
+       It makes a strong password for the Deck and prints it, with the
+       addresses to connect to. Type the password into the client
+       once; the client can remember it.
   It installs into your home folder and runs as you, so SteamOS updates
   leave it alone, and it starts by itself whenever the Deck is on.
 
@@ -201,7 +203,13 @@ STEAM DECK
     later.
   - The internet relay works the same way: connect once on its own
     network from a client that has the relay code.
-  Other commands: password (change it), uninstall.
+  Other commands:
+    password          make a new strong password and print it
+    password show     print the one in use
+    password choose   type one of your own (12 or more characters)
+    uninstall         remove the server
+  Installing again keeps the password already set. If yours is one you
+  chose yourself and it is short, replace it with "password".
 
 UPDATING
   New versions are published at
@@ -580,7 +588,27 @@ SECURITY
   anyone on your network with the password can control the PC,
   including approving admin prompts. Treat the password accordingly and
   do not forward the port to the internet. Only administrators can read
-  the installed password file.
+  the installed password file, and the file holding the relay's address
+  and key.
+
+  Guessing the password is limited, on Windows servers and Steam Decks
+  alike:
+  - Each wrong password from an address makes that address's next
+    attempt wait a second longer before it is looked at, up to eight.
+  - The fifth wrong password within 15 minutes shuts that address out
+    for a minute, and each time it returns and fails again, for twice
+    as long, up to an hour. Meanwhile its connections are closed at
+    once, even with the right password, so the client reports that it
+    could not connect: wait and try again.
+  - A burst of wrong passwords from many addresses slows every address
+    that has not given the right password in the last day. It never
+    shuts anyone out, so nobody can lock you out of your own PC by
+    failing on purpose, and your own PCs are not slowed.
+  - Only a few attempts are looked at at once.
+  Wrong passwords and shut-outs are written to the server's log with
+  the address they came from (for a connection through the relay, the
+  address the relay saw). The counts are forgotten when the server
+  restarts.
 
 REBUILDING AND PUBLISHING
   The source is Go, standard library only. Install Go 1.24 or later and

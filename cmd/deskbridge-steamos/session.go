@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"deskbridge/internal/guard"
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/update"
@@ -76,6 +77,8 @@ var (
 
 const maxClients = 8
 
+var logins guard.Guard
+
 func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	defer nc.Close()
 	remote := nc.RemoteAddr().String()
@@ -84,9 +87,9 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		tc.SetKeepAlive(true)
 		tc.SetKeepAlivePeriod(15 * time.Second)
 	}
-	tc, role, err := proto.ServerHandshake(nc, cfg, key)
+	// The password check, with guessing limited (see internal/guard).
+	tc, role, err := logins.Handshake(nc, cfg, key)
 	if err != nil {
-		log.Printf("%s: rejected: %v", remote, err)
 		return
 	}
 	c := proto.NewConn(tc)

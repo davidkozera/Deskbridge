@@ -99,9 +99,12 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request) bool {
 // caller is the address a request came from, as far as it can be known
 // behind a web front door.
 func caller(r *http.Request) string {
+	// The front door adds the address it saw to the end of this header.
+	// Anything before that was supplied by the caller and proves nothing,
+	// and servers count wrong passwords against this address.
 	if f := r.Header.Get("X-Forwarded-For"); f != "" {
-		first, _, _ := strings.Cut(f, ",")
-		if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+		parts := strings.Split(f, ",")
+		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
 			return ip.String()
 		}
 	}

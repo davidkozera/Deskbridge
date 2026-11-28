@@ -5,7 +5,7 @@
 // it, and work its keyboard and mouse, in Game mode and in Desktop mode.
 //
 //	deskbridge-steamos install     set it up to run whenever the Deck is on
-//	deskbridge-steamos password    change the password
+//	deskbridge-steamos password    make a new strong password ("choose" to type one, "show" to see it)
 //	deskbridge-steamos status      say whether it is running and what it sees
 //	deskbridge-steamos uninstall   remove it
 //	deskbridge-steamos             run it here, in this terminal
@@ -17,6 +17,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -58,12 +59,40 @@ func readPassword() string {
 	return strings.TrimSpace(string(data))
 }
 
+// newPassword makes a password nobody could guess: twelve characters in
+// three groups, from letters and digits that are hard to mistake for one
+// another, as the Windows server does. That is about as many possibilities
+// as a 59-digit binary number.
+func newPassword() string {
+	const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+	var sb strings.Builder
+	for i := 0; i < 12; i++ {
+		if i > 0 && i%4 == 0 {
+			sb.WriteByte('-')
+		}
+		// Bytes that would favour the start of the alphabet are thrown
+		// away, so every character is equally likely.
+		var b [1]byte
+		for {
+			if _, err := rand.Read(b[:]); err != nil {
+				fmt.Fprintln(os.Stderr, "No random numbers are to be had, so no password can be made:", err)
+				os.Exit(1)
+			}
+			if int(b[0]) < 256-256%len(alphabet) {
+				break
+			}
+		}
+		sb.WriteByte(alphabet[int(b[0])%len(alphabet)])
+	}
+	return sb.String()
+}
+
 func askPassword(in *bufio.Reader) string {
 	for {
-		fmt.Print("Choose a password for connecting to this Steam Deck (8 or more characters): ")
+		fmt.Print("Type a password for connecting to this Steam Deck (12 or more characters): ")
 		line, err := in.ReadString('\n')
 		pw := strings.TrimSpace(line)
-		if len(pw) >= 8 {
+		if len(pw) >= 12 {
 			return pw
 		}
 		if err != nil {
@@ -98,7 +127,6 @@ func addresses() []string {
 }
 
 func install() {
-	in := bufio.NewReader(os.Stdin)
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "This program could not find itself:", err)
@@ -122,13 +150,13 @@ func install() {
 			os.Exit(1)
 		}
 	}
+	made := ""
 	if readPassword() == "" {
-		if err := savePassword(askPassword(in)); err != nil {
+		made = newPassword()
+		if err := savePassword(made); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not save the password:", err)
 			os.Exit(1)
 		}
-	} else {
-		fmt.Println("Keeping the password already set. (Change it with: deskbridge-steamos password)")
 	}
 	unit := "[Unit]\nDescription=Deskbridge server\nAfter=pipewire.service\n\n" +
 		"[Service]\nExecStart=" + installedExe() + " run\nRestart=always\nRestartSec=3\n\n" +
@@ -147,6 +175,7 @@ func install() {
 	if out, err := systemctl("restart", unitName); err != nil {
 		fmt.Fprintln(os.Stderr, "Could not start it:", out)
 		fmt.Fprintln(os.Stderr, "It can still be run by hand:", installedExe())
+		fmt.Fprintln(os.Stderr, "Its password:", installedExe(), "password show")
 		os.Exit(1)
 	}
 	// Keep it running across the switch between Game mode and Desktop
@@ -162,6 +191,18 @@ func install() {
 	}
 	if name, err := os.Hostname(); err == nil {
 		fmt.Println("    or the name", name)
+	}
+	fmt.Println()
+	if made != "" {
+		fmt.Println("The password, made for this Steam Deck:")
+		fmt.Println()
+		fmt.Println("    " + made)
+		fmt.Println()
+		fmt.Println("Type it into the client once; the client can remember it. To see it again:")
+		fmt.Println("    " + installedExe() + " password show")
+	} else {
+		fmt.Println("The password already set is kept. To replace it with a new strong one:")
+		fmt.Println("    " + installedExe() + " password")
 	}
 	fmt.Println()
 	fmt.Println("Game mode works as it is.")
@@ -384,14 +425,47 @@ func main() {
 	case "status":
 		status()
 	case "password":
-		if err := savePassword(askPassword(bufio.NewReader(os.Stdin))); err != nil {
+		// A new strong one by default; "choose" to type your own, "show"
+		// to see the one in use.
+		how := ""
+		if len(os.Args) > 2 {
+			how = strings.TrimLeft(os.Args[2], "-")
+		}
+		var pw string
+		switch how {
+		case "show":
+			if pw = readPassword(); pw == "" {
+				fmt.Println("No password is set yet. Run: deskbridge-steamos install")
+			} else {
+				fmt.Println(pw)
+			}
+			return
+		case "choose":
+			pw = askPassword(bufio.NewReader(os.Stdin))
+		case "":
+			pw = newPassword()
+		default:
+			fmt.Println("Use: deskbridge-steamos password          make a new strong password")
+			fmt.Println("     deskbridge-steamos password choose   type one of your own (12 or more characters)")
+			fmt.Println("     deskbridge-steamos password show     show the one in use")
+			return
+		}
+		if err := savePassword(pw); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not save the password:", err)
 			os.Exit(1)
 		}
 		if out, _ := systemctl("is-active", unitName); out == "active" {
 			systemctl("restart", unitName)
 		}
-		fmt.Println("The password is changed.")
+		if how == "" {
+			fmt.Println("The new password:")
+			fmt.Println()
+			fmt.Println("    " + pw)
+			fmt.Println()
+		} else {
+			fmt.Println("The password is changed.")
+		}
+		fmt.Println("Clients that saved the old one will be asked for the new one.")
 	case "version":
 		fmt.Println(proto.Version)
 	default:
