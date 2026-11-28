@@ -137,6 +137,61 @@ INTERNET (Alpha versions only, for now)
     going back to Mainline and returning to Alpha, paste the code and
     connect to each PC on its network again.
 
+STEAM DECK (Alpha versions only, for now)
+  deskbridge-steamos is a Deskbridge server for a Steam Deck running
+  SteamOS 3.8. A Deskbridge client on a Windows PC connects to it like
+  any other server and sees the Deck's screen, hears it, and works its
+  keyboard and mouse, in Game mode and in Desktop mode.
+
+  To install, on the Deck in Desktop mode:
+    1. Download deskbridge-steamos from the project's Releases page.
+    2. Open Konsole and run:
+         chmod +x ~/Downloads/deskbridge-steamos
+         ~/Downloads/deskbridge-steamos install
+       It asks for a password, then prints the addresses to connect to.
+  It installs into your home folder and runs as you, so SteamOS updates
+  leave it alone, and it starts by itself whenever the Deck is on.
+
+  Game mode works as it is. Desktop mode must be set to X11: in Steam,
+  Settings > System > Enable Developer Mode, then under Settings >
+  Developer choose X11 for the desktop session, and switch to Desktop
+  mode again. (SteamOS 3.8 uses Wayland by default, which does not let
+  a program see the screen without someone approving it on the Deck.)
+
+  If there is no picture, the client's pane says why. On the Deck,
+    ~/.local/share/deskbridge/deskbridge-steamos status
+  shows which mode it found, whether it may work the keyboard and
+  mouse, and the end of its log.
+
+  What is different from a Windows server:
+  - The picture is sent as still tiles only; there is no video for
+    motion yet, so fast games are slow to follow and cost the Deck some
+    of its processor. It suits menus, settings and slower games.
+  - Game mode's mouse: the Deck's pointer can only be told how far to
+    move, so it is run into the top left corner now and then to be sure
+    where it is. In a game drawn smaller than the screen, clicks land
+    in the game's own coordinates and can be off.
+  - If Steam is recording or streaming the game, Game mode's picture
+    may not arrive: stop that and reconnect.
+  - No copy and paste, no file transfer, no picking a display, no
+    changing resolution, and the remote pointer is not drawn (you see
+    your own).
+  - Every connected client can use the keyboard and mouse; there is no
+    Take control.
+  - The Windows-only shortcuts (Ctrl+Alt+Del, Lock, Task Manager, Sign
+    out) do nothing. Restart and Shut down work.
+  - Updates: the client's Update button updates a Steam Deck along
+    with the Windows PCs. The client fetches the Deck's own signed
+    update and sends it; the Deck checks the signature, replaces its
+    program and restarts, which drops its connection for a few seconds.
+    The client must itself be version 1.11.0-alpha.4 or later to do
+    this (an older one is told to update first), and a Steam Deck is
+    only offered versions that include a Steam Deck server, which so
+    far means Alpha versions.
+  - The internet relay works the same way: connect once on its own
+    network from a client that has the relay code.
+  Other commands: password (change it), uninstall.
+
 UPDATING
   New versions are published at
   https://github.com/davidkozera/Deskbridge/releases

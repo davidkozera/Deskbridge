@@ -68,13 +68,20 @@ jobs:
       - name: Test
         run: go test ./internal/...
 
+      - name: Get what the Steam Deck server is built with
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev
+
       - name: Build
-        run: ./build.sh
+        run: |
+          ./build.sh
+          test -f dist/deskbridge-steamos || { echo "::error::The Steam Deck server was not built."; exit 1; }
 
       - name: Sign
         env:
           DESKBRIDGE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: go run ./tools/sign -version "${{ steps.version.outputs.version }}" "dist/Deskbridge-Setup-${{ steps.version.outputs.version }}.exe"
+        run: |
+          go run ./tools/sign -version "${{ steps.version.outputs.version }}" "dist/Deskbridge-Setup-${{ steps.version.outputs.version }}.exe"
+          go run ./tools/sign -steamos -version "${{ steps.version.outputs.version }}" dist/deskbridge-steamos
 
       # The relay as a container image, for whoever hosts one (see README:
       # INTERNET). Tagged with the version, and with the channel's name
@@ -109,6 +116,8 @@ jobs:
           gh release create "v$V" \
             "dist/Deskbridge-Setup-$V.exe" \
             "dist/Deskbridge-Setup-$V.exe.sig" \
+            "dist/deskbridge-steamos" \
+            "dist/deskbridge-steamos.sig" \
             --target "$GITHUB_SHA" \
             --title "Deskbridge $V" \
             --notes "$NOTES" \

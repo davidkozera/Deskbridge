@@ -1,0 +1,401 @@
+//go:build linux
+
+// Command deskbridge-steamos is the Deskbridge server for a Steam Deck
+// running SteamOS: it lets a Deskbridge client see the Deck's screen, hear
+// it, and work its keyboard and mouse, in Game mode and in Desktop mode.
+//
+//	deskbridge-steamos install     set it up to run whenever the Deck is on
+//	deskbridge-steamos password    change the password
+//	deskbridge-steamos status      say whether it is running and what it sees
+//	deskbridge-steamos uninstall   remove it
+//	deskbridge-steamos             run it here, in this terminal
+//
+// It runs as the signed-in user, from the home folder, and changes nothing
+// in the system area, so SteamOS updates leave it alone.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"deskbridge/internal/proto"
+	"deskbridge/internal/relay"
+)
+
+const unitName = "deskbridge.service"
+
+func home() string {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" {
+		fmt.Fprintln(os.Stderr, "The home folder could not be found.")
+		os.Exit(1)
+	}
+	return h
+}
+
+func installDir() string   { return filepath.Join(home(), ".local", "share", "deskbridge") }
+func installedExe() string { return filepath.Join(installDir(), "deskbridge-steamos") }
+func configDir() string    { return filepath.Join(home(), ".config", "deskbridge") }
+func passwordPath() string { return filepath.Join(configDir(), "password.txt") }
+func relayPath() string    { return filepath.Join(configDir(), "relay.txt") }
+func logPath() string      { return filepath.Join(installDir(), "log.txt") }
+func unitPath() string {
+	return filepath.Join(home(), ".config", "systemd", "user", unitName)
+}
+
+func readPassword() string {
+	data, _ := os.ReadFile(passwordPath())
+	return strings.TrimSpace(string(data))
+}
+
+func askPassword(in *bufio.Reader) string {
+	for {
+		fmt.Print("Choose a password for connecting to this Steam Deck (8 or more characters): ")
+		line, err := in.ReadString('\n')
+		pw := strings.TrimSpace(line)
+		if len(pw) >= 8 {
+			return pw
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "\nNo password was given.")
+			os.Exit(1)
+		}
+		fmt.Println("That is too short.")
+	}
+}
+
+func savePassword(pw string) error {
+	if err := os.MkdirAll(configDir(), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(passwordPath(), []byte(pw+"\n"), 0600)
+}
+
+func systemctl(args ...string) (string, error) {
+	out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func addresses() []string {
+	var out []string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
+}
+
+func install() {
+	in := bufio.NewReader(os.Stdin)
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "This program could not find itself:", err)
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(installDir(), 0755); err != nil {
+		fmt.Fprintln(os.Stderr, "Could not create", installDir()+":", err)
+		os.Exit(1)
+	}
+	systemctl("stop", unitName) // an older copy, if it is running
+	if self != installedExe() {
+		data, err := os.ReadFile(self)
+		if err == nil {
+			tmp := installedExe() + ".new"
+			if err = os.WriteFile(tmp, data, 0755); err == nil {
+				err = os.Rename(tmp, installedExe())
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Could not copy the program into place:", err)
+			os.Exit(1)
+		}
+	}
+	if readPassword() == "" {
+		if err := savePassword(askPassword(in)); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not save the password:", err)
+			os.Exit(1)
+		}
+	} else {
+		fmt.Println("Keeping the password already set. (Change it with: deskbridge-steamos password)")
+	}
+	unit := "[Unit]\nDescription=Deskbridge server\nAfter=pipewire.service\n\n" +
+		"[Service]\nExecStart=" + installedExe() + " run\nRestart=always\nRestartSec=3\n\n" +
+		"[Install]\nWantedBy=default.target\n"
+	if err := os.MkdirAll(filepath.Dir(unitPath()), 0755); err == nil {
+		err = os.WriteFile(unitPath(), []byte(unit), 0644)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Could not write", unitPath()+":", err)
+		os.Exit(1)
+	}
+	systemctl("daemon-reload")
+	if out, err := systemctl("enable", unitName); err != nil {
+		fmt.Fprintln(os.Stderr, "Could not set it to start by itself:", out)
+	}
+	if out, err := systemctl("restart", unitName); err != nil {
+		fmt.Fprintln(os.Stderr, "Could not start it:", out)
+		fmt.Fprintln(os.Stderr, "It can still be run by hand:", installedExe())
+		os.Exit(1)
+	}
+	// Keep it running across the switch between Game mode and Desktop
+	// mode, when for a moment nobody is signed in. Not essential.
+	exec.Command("loginctl", "enable-linger").Run()
+
+	fmt.Println()
+	fmt.Println("Deskbridge", proto.Version, "is installed and running, and starts whenever the Steam Deck is on.")
+	fmt.Println()
+	fmt.Println("In the Deskbridge client on your PC, connect to one of these, port", proto.DefaultPort+":")
+	for _, a := range addresses() {
+		fmt.Println("   ", a)
+	}
+	if name, err := os.Hostname(); err == nil {
+		fmt.Println("    or the name", name)
+	}
+	fmt.Println()
+	fmt.Println("Game mode works as it is.")
+	fmt.Println("Desktop mode must be set to X11: in Steam, Settings > System > Enable Developer Mode,")
+	fmt.Println("then under Settings > Developer choose X11 for the desktop session, and switch to Desktop mode again.")
+	fmt.Println("If the client shows no picture, it says why. So does:  " + installedExe() + " status")
+}
+
+func uninstall() {
+	systemctl("disable", "--now", unitName)
+	os.Remove(unitPath())
+	systemctl("daemon-reload")
+	os.RemoveAll(installDir())
+	if dir, err := os.UserCacheDir(); err == nil {
+		os.RemoveAll(filepath.Join(dir, "deskbridge"))
+	}
+	fmt.Println("Deskbridge is removed. The password and relay settings are still in", configDir()+"; delete that folder to remove them too.")
+}
+
+func status() {
+	out, _ := systemctl("is-active", unitName)
+	fmt.Println("Service:", out)
+	switch mode, display, _ := detect(); mode {
+	case modeGame:
+		fmt.Println("The Deck is in Game mode.")
+	case modeDesktopX11:
+		fmt.Println("The Deck is in Desktop mode (X11), display", display+".")
+	case modeDesktopWayland:
+		fmt.Println("The Deck is in Desktop mode using Wayland, which this server cannot see. Set Desktop mode to X11.")
+	default:
+		fmt.Println("Neither Game mode nor Desktop mode was found running.")
+	}
+	if _, err := os.Stat("/dev/uinput"); err != nil {
+		fmt.Println("Input devices: /dev/uinput is missing, so the keyboard and mouse will not work in Game mode.")
+	} else if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY, 0); err != nil {
+		fmt.Println("Input devices: not allowed (" + err.Error() + "), so the keyboard and mouse will not work in Game mode.")
+	} else {
+		f.Close()
+		fmt.Println("Input devices: allowed.")
+	}
+	if path, err := helperPath(); err != nil {
+		fmt.Println("Screen helper: could not be put in place:", err)
+	} else if out, err := exec.Command(path, "--version").CombinedOutput(); err != nil {
+		fmt.Println("Screen helper: does not run on this system:", err, strings.TrimSpace(string(out)))
+	} else {
+		fmt.Println("Screen helper:", strings.TrimSpace(string(out)))
+	}
+	if _, err := exec.LookPath("parec"); err != nil {
+		fmt.Println("Sound: parec was not found, so there will be no sound.")
+	} else {
+		fmt.Println("Sound: parec found.")
+	}
+	fmt.Println("Addresses:", strings.Join(addresses(), ", "), "port", proto.DefaultPort)
+	fmt.Println()
+	fmt.Println("The last lines of the log (" + logPath() + "):")
+	if data, err := os.ReadFile(logPath()); err == nil {
+		lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+		for _, l := range lines[max(0, len(lines)-25):] {
+			fmt.Println("  " + l)
+		}
+	} else {
+		fmt.Println("  (none yet)")
+	}
+}
+
+// ---------- the relay, for reaching the Deck from another network ----------
+// The same arrangement as on the Windows server (see its relay.go).
+
+type relaySettings struct{ address, key, id string }
+
+var (
+	relayMu    sync.Mutex
+	relayNow   relaySettings
+	relayStop  context.CancelFunc
+	relayServe func(net.Conn)
+)
+
+func loadRelay() relaySettings {
+	data, err := os.ReadFile(relayPath())
+	if err != nil {
+		return relaySettings{}
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r", ""), "\n")
+	if len(lines) < 3 {
+		return relaySettings{}
+	}
+	r := relaySettings{strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2])}
+	if !relay.ValidID(r.id) {
+		return relaySettings{}
+	}
+	if r.address != "" && (relay.CheckAddress(r.address) != nil || len(r.key) < relay.MinKey) {
+		r.address, r.key = "", ""
+	}
+	return r
+}
+
+func runRelay() {
+	if relayStop != nil {
+		relayStop()
+		relayStop = nil
+	}
+	r := relayNow
+	if r.address == "" || relayServe == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	relayStop = cancel
+	serve := relayServe
+	go func() {
+		last := ""
+		relay.Listen(ctx, r.address, r.key, r.id, func(nc net.Conn) { serve(nc) }, func(connected bool, note string) {
+			now := "relay: connected to " + r.address + "; this Deck can be reached through it"
+			if !connected {
+				now = "relay: not connected to " + r.address + " (" + note + "); trying again"
+			}
+			if now != last {
+				log.Print(now)
+				last = now
+			}
+		})
+	}()
+}
+
+func setRelay(address, key string) error {
+	if address != "" {
+		if err := relay.CheckAddress(address); err != nil {
+			return err
+		}
+		if len(key) < relay.MinKey || len(key) > 200 || strings.ContainsAny(key, " \t\r\n") {
+			return errors.New("the relay key is not the right shape")
+		}
+	} else {
+		key = ""
+	}
+	relayMu.Lock()
+	defer relayMu.Unlock()
+	if relayNow.address == address && relayNow.key == key {
+		return nil
+	}
+	r := relaySettings{address, key, relayNow.id}
+	if !relay.ValidID(r.id) {
+		r.id = relay.NewID()
+	}
+	if err := os.MkdirAll(configDir(), 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(relayPath(), []byte(r.address+"\n"+r.key+"\n"+r.id+"\n"), 0600); err != nil {
+		return errors.New("the relay settings could not be saved: " + err.Error())
+	}
+	relayNow = r
+	runRelay()
+	return nil
+}
+
+func relayInfo() []byte {
+	relayMu.Lock()
+	defer relayMu.Unlock()
+	if relayNow.address == "" {
+		return []byte("\n")
+	}
+	return []byte(relayNow.id + "\n" + relayNow.address)
+}
+
+// ---------- running ----------
+
+func run() {
+	pw := readPassword()
+	if pw == "" {
+		fmt.Fprintln(os.Stderr, "No password is set. Run:  deskbridge-steamos install   (or: deskbridge-steamos password)")
+		os.Exit(1)
+	}
+	// The log goes to the terminal or the system journal, and to a file
+	// that "status" can show. The file starts afresh when it gets large.
+	os.MkdirAll(installDir(), 0755)
+	if st, err := os.Stat(logPath()); err == nil && st.Size() > 1<<20 {
+		os.Rename(logPath(), logPath()+".old")
+	}
+	if f, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+		log.SetOutput(io.MultiWriter(os.Stderr, f))
+	}
+	key := proto.DeriveKey(pw)
+	cfg, err := proto.NewServerTLS()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", ":"+proto.DefaultPort)
+	if err != nil {
+		log.Fatalf("Could not listen on port %s: %v. Is Deskbridge already running?", proto.DefaultPort, err)
+	}
+	log.Printf("Deskbridge %s for SteamOS, listening on port %s (%s)", proto.Version, proto.DefaultPort, strings.Join(addresses(), ", "))
+	go scr.run()
+	relayMu.Lock()
+	relayServe = func(nc net.Conn) { serve(nc, cfg, key) }
+	relayNow = loadRelay()
+	runRelay()
+	relayMu.Unlock()
+	for {
+		nc, err := ln.Accept()
+		if err != nil {
+			log.Print("accept: ", err)
+			continue
+		}
+		go serve(nc, cfg, key)
+	}
+}
+
+func main() {
+	log.SetFlags(log.LstdFlags)
+	cmd := "run"
+	if len(os.Args) > 1 {
+		cmd = strings.TrimLeft(os.Args[1], "-")
+	}
+	switch cmd {
+	case "run":
+		run()
+	case "install":
+		install()
+	case "uninstall":
+		uninstall()
+	case "status":
+		status()
+	case "password":
+		if err := savePassword(askPassword(bufio.NewReader(os.Stdin))); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not save the password:", err)
+			os.Exit(1)
+		}
+		if out, _ := systemctl("is-active", unitName); out == "active" {
+			systemctl("restart", unitName)
+		}
+		fmt.Println("The password is changed.")
+	case "version":
+		fmt.Println(proto.Version)
+	default:
+		fmt.Println("Deskbridge server for SteamOS,", proto.Version)
+		fmt.Println("Use: deskbridge-steamos install | password | status | uninstall   (or no word, to run it in this terminal)")
+	}
+}

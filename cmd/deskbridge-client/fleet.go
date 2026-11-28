@@ -45,6 +45,7 @@ type savedServer struct {
 	rt                         route // how to reach it, set when it is to be contacted
 	state                      int
 	version                    string
+	steamos                    bool // it is a Steam Deck, which takes a different update
 }
 
 func (o savedServer) key() string { return strings.ToLower(net.JoinHostPort(o.host, o.port)) }
@@ -96,7 +97,7 @@ func checkServers() {
 				m, state := openMaintenance(*o, false)
 				o.state = state
 				if m != nil {
-					o.version = m.version
+					o.version, o.steamos = m.version, m.steamos
 					m.close()
 				}
 				// An old server and a wrong password look the same from
@@ -120,7 +121,10 @@ func checkServers() {
 // behind picks out the saved servers that should be updated to target,
 // leaving out the connected ones, which are handled over their own
 // connections. Runs on the UI thread.
-func behind(target string) []savedServer {
+//
+// deckToo says whether target has a Steam Deck server; if not, saved Steam
+// Decks are left out.
+func behind(target string, deckToo bool) []savedServer {
 	list := savedServers.Load()
 	if list == nil {
 		return nil
@@ -133,7 +137,7 @@ func behind(target string) []savedServer {
 	}
 	var out []savedServer
 	for _, o := range *list {
-		if connected[o.key()] {
+		if connected[o.key()] || (o.steamos && !deckToo) {
 			continue
 		}
 		switch o.state {
@@ -156,6 +160,7 @@ type maintenance struct {
 	tc      *tls.Conn
 	c       *proto.Conn
 	version string // empty if the server did not say
+	steamos bool   // it is a Steam Deck
 	result  chan []byte
 	done    chan struct{}
 }
@@ -222,7 +227,8 @@ func openMaintenance(o savedServer, takeOver bool) (*maintenance, int) {
 		}
 	}()
 	select {
-	case m.version = <-version:
+	case v := <-version:
+		m.version, m.steamos = strings.CutSuffix(v, update.SteamOSMark)
 	case <-m.done:
 		m.close()
 		return nil, serverUnreachable
@@ -266,7 +272,8 @@ func (m *maintenance) push(version, signature string, installer []byte) (ok bool
 
 // updateServer brings one saved server up to version. It returns a line for
 // the pane and what is now known about the server.
-func updateServer(o savedServer, version, signature string, installer []byte) (string, savedServer) {
+func updateServer(o savedServer, pk *packages) (string, savedServer) {
+	version := pk.version
 	m, state := openMaintenance(o, true)
 	o.state = state
 	switch state {
@@ -276,7 +283,11 @@ func updateServer(o savedServer, version, signature string, installer []byte) (s
 		return o.name + ": its saved password was not accepted.", o
 	}
 	defer m.close()
-	o.version = m.version
+	o.version, o.steamos = m.version, m.steamos
+	signature, installer, ok := pk.suited(m.steamos)
+	if !ok {
+		return o.name + ": not updated: version " + version + " has no Steam Deck server.", o
+	}
 	if m.version != "" && !update.Allowed(m.version, version) {
 		if m.version == version {
 			return o.name + ": already runs version " + m.version + ".", o
@@ -293,7 +304,7 @@ func updateServer(o savedServer, version, signature string, installer []byte) (s
 
 // updateServers updates several saved servers at the same time and returns
 // what happened, a line for each.
-func updateServers(list []savedServer, version, signature string, installer []byte) string {
+func updateServers(list []savedServer, pk *packages) string {
 	lines := make([]string, len(list))
 	after := make([]savedServer, len(list))
 	var wg sync.WaitGroup
@@ -301,7 +312,7 @@ func updateServers(list []savedServer, version, signature string, installer []by
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			lines[i], after[i] = updateServer(o, version, signature, installer)
+			lines[i], after[i] = updateServer(o, pk)
 		}()
 	}
 	wg.Wait()
@@ -311,7 +322,7 @@ func updateServers(list []savedServer, version, signature string, installer []by
 		for _, a := range after {
 			for j := range merged {
 				if merged[j].key() == a.key() {
-					merged[j].state, merged[j].version = a.state, a.version
+					merged[j].state, merged[j].version, merged[j].steamos = a.state, a.version, a.steamos
 				}
 			}
 		}

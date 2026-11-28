@@ -177,12 +177,40 @@ func Allowed(from, to string) bool {
 // AssetName is the setup program's file name in a release.
 func AssetName(version string) string { return "Deskbridge-Setup-" + version + ".exe" }
 
+// SteamOSAsset is the Steam Deck server's file name in a release. Versions
+// that have one carry it beside the setup program, signed in the same way.
+const SteamOSAsset = "deskbridge-steamos"
+
+// SteamOSMark follows the version number in what a Steam Deck server says
+// its version is, so that a client can tell which kind of update it takes.
+const SteamOSMark = " (SteamOS)"
+
 // message is what gets signed: the version and a fingerprint of the setup
 // program together, so a genuine but old setup program cannot be passed off
 // as a newer version.
 func message(version string, installer []byte) []byte {
 	sum := sha256.Sum256(installer)
 	return []byte("Deskbridge update v1\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// steamOSMessage is the same for the Steam Deck server. The first line
+// differs, so a signature made for one kind of program never passes as a
+// signature for the other.
+func steamOSMessage(version string, program []byte) []byte {
+	sum := sha256.Sum256(program)
+	return []byte("Deskbridge update v1 for SteamOS\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// SignSteamOS produces the signature file's contents for the Steam Deck
+// server.
+func SignSteamOS(seed []byte, version string, program []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(seed), steamOSMessage(version, program)))
+}
+
+// VerifySteamOS checks that program is the genuine Steam Deck server of
+// that version.
+func VerifySteamOS(version string, program []byte, signature string) error {
+	return verifyMessage(PublicKey, version, steamOSMessage(version, program), signature)
 }
 
 // Sign produces the signature file's contents. seed is the 32-byte private
@@ -199,6 +227,10 @@ func Verify(version string, installer []byte, signature string) error {
 }
 
 func verifyWith(publicKey, version string, installer []byte, signature string) error {
+	return verifyMessage(publicKey, version, message(version, installer), signature)
+}
+
+func verifyMessage(publicKey, version string, signed []byte, signature string) error {
 	pub, err := base64.StdEncoding.DecodeString(publicKey)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return errors.New("this build has no update key, so it cannot check updates")
@@ -207,7 +239,7 @@ func verifyWith(publicKey, version string, installer []byte, signature string) e
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return ErrBadSignature
 	}
-	if _, ok := Parse(version); !ok || !ed25519.Verify(pub, message(version, installer), sig) {
+	if _, ok := Parse(version); !ok || !ed25519.Verify(pub, signed, sig) {
 		return ErrBadSignature
 	}
 	return nil
@@ -218,7 +250,12 @@ type Release struct {
 	Version      string
 	installerURL string
 	sigURL       string
+	deckURL      string // the Steam Deck server and its signature, if the version has them
+	deckSigURL   string
 }
+
+// HasSteamOS reports whether the version includes a Steam Deck server.
+func (r Release) HasSteamOS() bool { return r.deckURL != "" && r.deckSigURL != "" }
 
 var client = &http.Client{Timeout: 5 * time.Minute}
 
@@ -280,6 +317,10 @@ func fromDoc(doc releaseDoc) (Release, error) {
 			r.installerURL = a.URL
 		case AssetName(r.Version) + ".sig":
 			r.sigURL = a.URL
+		case SteamOSAsset:
+			r.deckURL = a.URL
+		case SteamOSAsset + ".sig":
+			r.deckSigURL = a.URL
 		}
 	}
 	if r.installerURL == "" || r.sigURL == "" {
@@ -366,4 +407,25 @@ func Download(ctx context.Context, r Release) (installer []byte, signature strin
 		return nil, "", err
 	}
 	return installer, signature, nil
+}
+
+// DownloadSteamOS fetches a release's Steam Deck server and its signature,
+// and checks the one against the other.
+func DownloadSteamOS(ctx context.Context, r Release) (program []byte, signature string, err error) {
+	if !r.HasSteamOS() {
+		return nil, "", errors.New("version " + r.Version + " has no Steam Deck server")
+	}
+	sig, err := get(ctx, r.deckSigURL, 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the signature: %w", err)
+	}
+	program, err = get(ctx, r.deckURL, MaxInstaller)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the Steam Deck server: %w", err)
+	}
+	signature = string(bytes.TrimSpace(sig))
+	if err := VerifySteamOS(r.Version, program, signature); err != nil {
+		return nil, "", err
+	}
+	return program, signature, nil
 }

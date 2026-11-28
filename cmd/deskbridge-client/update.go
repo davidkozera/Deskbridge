@@ -138,14 +138,39 @@ func updatePlan() (target string, client bool, live []liveServer, rest []savedSe
 	if target == "" {
 		return "", false, nil, nil
 	}
+	// A Steam Deck is only counted if that version is known to have a
+	// Steam Deck server (Mainline versions do not, so far).
+	deckToo := false
+	if r := latestRelease.Load(); r != nil && r.rel.Version == target {
+		deckToo = r.rel.HasSteamOS()
+	}
 	for _, tb := range tabs {
 		if l := tb.l; l != nil {
-			if v := l.version.Load(); v != nil && update.Allowed(*v, target) {
+			if v := l.version.Load(); v != nil && update.Allowed(*v, target) && (deckToo || !l.steamos.Load()) {
 				live = append(live, liveServer{l, tb.target.name})
 			}
 		}
 	}
-	return target, update.Allowed(proto.Version, target), live, behind(target)
+	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo)
+}
+
+// packages is what a version is made of: the setup program, for Windows
+// PCs, and if the version has one the server for Steam Decks. Each comes
+// with its own signature.
+type packages struct {
+	version       string
+	signature     string
+	installer     []byte
+	deckSignature string
+	deck          []byte // nil if the version has none, or none was needed
+}
+
+// suited picks the update for a kind of server.
+func (p *packages) suited(steamos bool) (signature string, program []byte, ok bool) {
+	if steamos {
+		return p.deckSignature, p.deck, p.deck != nil
+	}
+	return p.signature, p.installer, true
 }
 
 // refreshUpdate shows or hides the Update button.
@@ -237,6 +262,22 @@ func startUpdate() {
 			done("The update could not be downloaded: " + err.Error() + ".")
 			return
 		}
+		pk := &packages{version: target, signature: signature, installer: installer}
+		// A Steam Deck takes its own update, fetched only if one of the
+		// servers is a Steam Deck.
+		decks := false
+		for _, s := range live {
+			decks = decks || s.l.steamos.Load()
+		}
+		for _, o := range rest {
+			decks = decks || o.steamos
+		}
+		if decks && rel.HasSteamOS() {
+			if pk.deck, pk.deckSignature, err = update.DownloadSteamOS(ctx, rel); err != nil {
+				pk.deck = nil // said for each Steam Deck below
+				updateProgress("The Steam Deck update could not be downloaded: " + err.Error() + ". Carrying on with the rest...")
+			}
+		}
 
 		// The connected servers and the other saved ones, all at once.
 		others := make(chan string, 1)
@@ -245,7 +286,7 @@ func startUpdate() {
 				others <- ""
 				return
 			}
-			others <- updateServers(rest, target, signature, installer)
+			others <- updateServers(rest, pk)
 		}()
 		if len(live) == 1 {
 			updateProgress("Sending version " + target + " to the remote PC...")
@@ -258,7 +299,7 @@ func startUpdate() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				verdicts[i] = pushUpdate(s.l, target, signature, installer)
+				verdicts[i] = pushUpdate(s.l, pk)
 			}()
 		}
 		wg.Wait()
@@ -303,7 +344,12 @@ func startUpdate() {
 
 // pushUpdate sends the setup program to a connected server and waits for
 // its verdict, which it returns as the end of a sentence about that PC.
-func pushUpdate(l *link, version, signature string, installer []byte) string {
+func pushUpdate(l *link, pk *packages) string {
+	version := pk.version
+	signature, installer, ok := pk.suited(l.steamos.Load())
+	if !ok {
+		return "was not updated: version " + version + " has no Steam Deck server."
+	}
 	select { // forget any stale answer
 	case <-l.updateResult:
 	default:
@@ -316,7 +362,7 @@ func pushUpdate(l *link, version, signature string, installer []byte) string {
 			return false
 		}
 	}
-	ok := send(proto.MsgUpdateBegin, []byte(version+"\n"+signature+"\n"+strconv.Itoa(len(installer))))
+	ok = send(proto.MsgUpdateBegin, []byte(version+"\n"+signature+"\n"+strconv.Itoa(len(installer))))
 	for off := 0; ok && off < len(installer); off += 256 << 10 {
 		ok = send(proto.MsgUpdateData, installer[off:min(off+256<<10, len(installer))])
 	}

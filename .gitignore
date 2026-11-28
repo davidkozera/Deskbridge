@@ -3,3 +3,4 @@ dist/
 *.exe
 *.syso
 cmd/deskbridge-setup/payload/*.gz
+cmd/deskbridge-steamos/pwgrab/deskbridge-pwgrab

@@ -182,3 +182,53 @@ func TestReleases(t *testing.T) {
 		t.Error("Beta was offered an Alpha version:", err)
 	}
 }
+
+// A signature for the Steam Deck server must not pass for the Windows setup
+// program, or the other way round, even for the same bytes and version.
+func TestSteamOSSignatures(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	key := base64.StdEncoding.EncodeToString(pub)
+	program := []byte("\x7fELF pretend program")
+	deck := SignSteamOS(priv.Seed(), "1.11.0-alpha.4", program)
+	windows := Sign(priv.Seed(), "1.11.0-alpha.4", program)
+	if err := verifyMessage(key, "1.11.0-alpha.4", steamOSMessage("1.11.0-alpha.4", program), deck); err != nil {
+		t.Error("a genuine Steam Deck signature was refused:", err)
+	}
+	if verifyWith(key, "1.11.0-alpha.4", program, deck) == nil {
+		t.Error("a Steam Deck signature passed for the Windows setup program")
+	}
+	if verifyMessage(key, "1.11.0-alpha.4", steamOSMessage("1.11.0-alpha.4", program), windows) == nil {
+		t.Error("a Windows signature passed for the Steam Deck server")
+	}
+	if verifyMessage(key, "1.11.0-alpha.5", steamOSMessage("1.11.0-alpha.5", program), deck) == nil {
+		t.Error("a signature passed for another version")
+	}
+	if verifyMessage(key, "1.11.0-alpha.4", steamOSMessage("1.11.0-alpha.4", append(program, 'x')), deck) == nil {
+		t.Error("a signature passed for a changed program")
+	}
+
+	with, err := fromDoc(releaseDoc{Tag: "v1.11.0-alpha.4", Assets: []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	}{
+		{"Deskbridge-Setup-1.11.0-alpha.4.exe", downloadPrefix + "a"},
+		{"Deskbridge-Setup-1.11.0-alpha.4.exe.sig", downloadPrefix + "b"},
+		{"deskbridge-steamos", downloadPrefix + "c"},
+		{"deskbridge-steamos.sig", downloadPrefix + "d"},
+	}})
+	if err != nil || !with.HasSteamOS() {
+		t.Error("a release with a Steam Deck server was not recognised:", err)
+	}
+	without, err := fromDoc(releaseDoc{Tag: "v1.10.0", Assets: []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	}{
+		{"Deskbridge-Setup-1.10.0.exe", downloadPrefix + "a"},
+		{"Deskbridge-Setup-1.10.0.exe.sig", downloadPrefix + "b"},
+		{"deskbridge-steamos", "https://elsewhere.example/c"},
+		{"deskbridge-steamos.sig", "https://elsewhere.example/d"},
+	}})
+	if err != nil || without.HasSteamOS() {
+		t.Error("a release without one (or with one hosted elsewhere) was taken to have a Steam Deck server:", err)
+	}
+}

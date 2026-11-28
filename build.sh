@@ -39,4 +39,17 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS -H windowsgui" \
 # The relay (see README: INTERNET) runs on Linux, as a container.
 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o dist/deskbridge-relay ./cmd/deskbridge-relay
 
+# The server for a Steam Deck (see README: STEAM DECK). Its screen reader
+# for Game mode is a small C program that uses the PipeWire library, so the
+# PipeWire development files are needed to build it (libpipewire-0.3-dev).
+# It is built against whatever version is here and runs with the Deck's own.
+if pkg-config --exists libpipewire-0.3; then
+	gcc -O2 -Wall -o cmd/deskbridge-steamos/pwgrab/deskbridge-pwgrab cmd/deskbridge-steamos/pwgrab/pwgrab.c \
+		$(pkg-config --cflags --libs libpipewire-0.3) -lm
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/deskbridge-steamos ./cmd/deskbridge-steamos
+	echo "Built dist/deskbridge-steamos"
+else
+	echo "Not building the Steam Deck server: the PipeWire development files are not installed."
+fi
+
 echo "Built dist/Deskbridge-Setup-$VERSION.exe and dist/deskbridge-relay"

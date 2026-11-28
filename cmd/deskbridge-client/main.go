@@ -246,6 +246,7 @@ type link struct {
 	relayed   bool                   // it goes through the relay rather than straight to the server
 	relayInfo atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
 	relayTold bool                   // UI thread: this client has told it which relay to use
+	steamos   atomic.Bool            // the server is a Steam Deck
 	linkKbit  atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs    atomic.Int32           // and its round trip, 0 until measured
 	pong      atomic.Bool            // the server answers pings, so silence means the link is dead
@@ -763,6 +764,9 @@ func refreshVersionLine() {
 		server = "version not reported" // servers older than 1.1.0 do not say
 		if v := l.version.Load(); v != nil {
 			server = *v
+			if l.steamos.Load() {
+				server += " (Steam Deck)"
+			}
 		}
 	}
 	// A line each, so that long version names (1.11.0-alpha.2) fit.
@@ -1375,7 +1379,10 @@ func receiver(l *link) {
 			case proto.NoticeVideo:
 				video.notice = string(p[1:])
 			case proto.NoticeVersion:
-				v := string(p[1:])
+				// A Steam Deck marks its version, as it takes a
+				// different update (see update.go).
+				v, deck := strings.CutSuffix(string(p[1:]), update.SteamOSMark)
+				l.steamos.Store(deck)
 				l.version.Store(&v)
 				pPostMessage.Call(hMain, wmUpdateInfo, 0, 0)
 			case proto.NoticeReplaced:
