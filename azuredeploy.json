@@ -23,7 +23,7 @@
     },
     "image": {
       "type": "string",
-      "defaultValue": "ghcr.io/davidkozera/deskbridge-relay:alpha",
+      "defaultValue": "ghcr.io/davidkozera/deskbridge-relay:latest",
       "metadata": {
         "description": "The relay's container image. It must be publicly readable."
       }
