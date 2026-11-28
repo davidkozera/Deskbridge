@@ -4,11 +4,11 @@ A remote desktop tool for Windows PCs, including Windows on Arm: screen, keyboar
 
 Everything about installing and using it is in [README.txt](README.txt). Setup programs are on the [Releases](https://github.com/davidkozera/Deskbridge/releases) page.
 
-## Internet relay (Alpha)
+## Internet relay
 
-Alpha versions can reach a PC on another network through a relay, with no ports opened on any router. The relay is one small container, and this button creates it on Azure Container Apps in your own subscription:
+Deskbridge can reach a PC on another network through a relay, with no ports opened on any router. The relay is one small container, and this button creates it on Azure Container Apps in your own subscription:
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fdavidkozera%2FDeskbridge%2Falpha%2Fazuredeploy.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fdavidkozera%2FDeskbridge%2Fmain%2Fazuredeploy.json)
 
 1. Click the button and sign in to Azure.
 2. Choose a subscription, create a resource group (for example `deskbridge`) and pick a region. Leave the other fields alone.

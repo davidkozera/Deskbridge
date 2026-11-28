@@ -43,7 +43,7 @@ Properties > Details. The bottom of the client's left pane shows the
 client's version, the version of the server it is connected to, and
 how many frames a second are arriving.
 
-INTERNET (Alpha versions only, for now)
+INTERNET
   Normally the client reaches a PC by its own address, which only works
   on the same network. With a relay, a saved connection also works from
   anywhere, and no port has to be opened on any router: the server and
@@ -57,8 +57,8 @@ INTERNET (Alpha versions only, for now)
   1. Set up the relay, once. It is a small container that runs on
      Azure Container Apps.
 
-     The quick way: on the project's GitHub page, switch to the alpha
-     branch and click the "Deploy to Azure" button. Choose a
+     The quick way: on the project's GitHub page, click the "Deploy to
+     Azure" button. Choose a
      subscription, a resource group and a region, click Review + create
      and then Create. When it has finished, open Outputs on the
      deployment and copy relayCode.
@@ -75,7 +75,7 @@ INTERNET (Alpha versions only, for now)
          --resource-group $RG --location $LOC --logs-destination none
        FQDN=$(az containerapp create --name deskbridge-relay \
          --resource-group $RG --environment deskbridge-env \
-         --image ghcr.io/davidkozera/deskbridge-relay:alpha \
+         --image ghcr.io/davidkozera/deskbridge-relay:latest \
          --target-port 8080 --ingress external \
          --min-replicas 1 --max-replicas 1 --cpu 0.25 --memory 0.5Gi \
          --secrets relay-key=$KEY \
@@ -133,11 +133,11 @@ INTERNET (Alpha versions only, for now)
     be reached, here as on a local network.
   - Networks that only allow web traffic through a proxy server are not
     supported yet.
-  - A Mainline client does not keep the relay code or the IDs. After
-    going back to Mainline and returning to Alpha, paste the code and
+  - Versions before 1.11.0 do not keep the relay code or the IDs. If a
+    client is moved back to one and forward again, paste the code and
     connect to each PC on its network again.
 
-STEAM DECK (Alpha versions only, for now)
+STEAM DECK
   deskbridge-steamos is a Deskbridge server for a Steam Deck running
   SteamOS 3.8. A Deskbridge client on a Windows PC connects to it like
   any other server and sees the Deck's screen, hears it, and works its
@@ -148,7 +148,9 @@ STEAM DECK (Alpha versions only, for now)
     2. Open Konsole and run:
          chmod +x ~/Downloads/deskbridge-steamos
          ~/Downloads/deskbridge-steamos install
-       It asks for a password, then prints the addresses to connect to.
+       It makes a strong password for the Deck and prints it, with the
+       addresses to connect to. Type the password into the client
+       once; the client can remember it.
   It installs into your home folder and runs as you, so SteamOS updates
   leave it alone, and it starts by itself whenever the Deck is on.
 
@@ -195,13 +197,19 @@ STEAM DECK (Alpha versions only, for now)
     with the Windows PCs. The client fetches the Deck's own signed
     update and sends it; the Deck checks the signature, replaces its
     program and restarts, which drops its connection for a few seconds.
-    The client must itself be version 1.11.0-alpha.4 or later to do
-    this (an older one is told to update first), and a Steam Deck is
-    only offered versions that include a Steam Deck server, which so
-    far means Alpha versions.
+    The client must itself be version 1.11.0 or later to do this (an
+    older one is told to update first), and a Steam Deck is only
+    offered versions that include a Steam Deck server: 1.11.0 and
+    later.
   - The internet relay works the same way: connect once on its own
     network from a client that has the relay code.
-  Other commands: password (change it), uninstall.
+  Other commands:
+    password          make a new strong password and print it
+    password show     print the one in use
+    password choose   type one of your own (12 or more characters)
+    uninstall         remove the server
+  Installing again keeps the password already set. If yours is one you
+  chose yourself and it is short, replace it with "password".
 
 UPDATING
   New versions are published at
@@ -580,7 +588,27 @@ SECURITY
   anyone on your network with the password can control the PC,
   including approving admin prompts. Treat the password accordingly and
   do not forward the port to the internet. Only administrators can read
-  the installed password file.
+  the installed password file, and the file holding the relay's address
+  and key.
+
+  Guessing the password is limited, on Windows servers and Steam Decks
+  alike:
+  - Each wrong password from an address makes that address's next
+    attempt wait a second longer before it is looked at, up to eight.
+  - The fifth wrong password within 15 minutes shuts that address out
+    for a minute, and each time it returns and fails again, for twice
+    as long, up to an hour. Meanwhile its connections are closed at
+    once, even with the right password, so the client reports that it
+    could not connect: wait and try again.
+  - A burst of wrong passwords from many addresses slows every address
+    that has not given the right password in the last day. It never
+    shuts anyone out, so nobody can lock you out of your own PC by
+    failing on purpose, and your own PCs are not slowed.
+  - Only a few attempts are looked at at once.
+  Wrong passwords and shut-outs are written to the server's log with
+  the address they came from (for a connection through the relay, the
+  address the relay saw). The counts are forgotten when the server
+  restarts.
 
 REBUILDING AND PUBLISHING
   The source is Go, standard library only. Install Go 1.24 or later and

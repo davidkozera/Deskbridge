@@ -63,8 +63,34 @@ func loadRelay() relaySettings {
 	return r
 }
 
+// restrictRelayFile lets only SYSTEM and administrators read a file, as
+// the installed password file is restricted. Only done when installed (the
+// service runs as SYSTEM): run by hand, the file belongs to whoever is
+// running the server, who must stay able to read it.
+func restrictRelayFile(path string) {
+	if !workerMode {
+		return
+	}
+	if err := run("icacls", path, "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"); err != nil {
+		log.Print("relay: could not restrict who can read ", path, ": ", err)
+	}
+}
+
+// saveRelay writes the settings where other users of this PC cannot read
+// them: the file holds the relay's key. It is written under another name,
+// restricted, and only then put in place, so it is never readable in
+// between.
 func saveRelay(r relaySettings) error {
-	return os.WriteFile(relayPath(), []byte(r.address+"\r\n"+r.key+"\r\n"+r.id+"\r\n"), 0600)
+	tmp := relayPath() + ".new"
+	if err := os.WriteFile(tmp, []byte(r.address+"\r\n"+r.key+"\r\n"+r.id+"\r\n"), 0600); err != nil {
+		return err
+	}
+	restrictRelayFile(tmp)
+	if err := os.Rename(tmp, relayPath()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // startRelay begins using the saved relay, if there is one. serve is what
@@ -74,6 +100,10 @@ func startRelay(serve func(net.Conn)) {
 	defer relayMu.Unlock()
 	relayServe = serve
 	relayNow = loadRelay()
+	// A file saved by a version that did not restrict it.
+	if _, err := os.Stat(relayPath()); err == nil {
+		restrictRelayFile(relayPath())
+	}
 	runRelay()
 }
 
