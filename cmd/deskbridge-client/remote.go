@@ -18,7 +18,6 @@ const (
 	wmMonitors = wmApp + 15 // main: the server sent its list of displays
 
 	idMonitor = 112
-	idSend    = 113
 
 	noPreference = -2 // no display has been chosen by hand yet
 )
@@ -31,8 +30,8 @@ var (
 	pMessageBoxW     = user32.NewProc("MessageBoxW")
 
 	// Touched only on the UI thread.
-	hMonitor, hSend uintptr
-	displays        displayList // what the picker currently shows
+	hMonitor uintptr
+	displays displayList // what the picker currently shows
 	// wantedDisplay is the display the connection being set up should
 	// show, while no tab is open. Each tab has its own.
 	wantedDisplay = noPreference
@@ -145,13 +144,6 @@ func displayPicked() {
 	queue(proto.MsgSelectMonitor, []byte{byte(int8(index))})
 	saveSettings()
 	pSetFocus.Call(hView)
-}
-
-// sendMenu shows the "Send to remote PC" menu under its button in the pane.
-func sendMenu() {
-	var rc rect
-	pGetWindowRect.Call(hSend, uintptr(unsafe.Pointer(&rc)))
-	sendMenuAt(rc.left, rc.bottom)
 }
 
 // sendMenuAt shows the "Send to remote PC" menu at a place on the screen

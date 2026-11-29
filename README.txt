@@ -271,8 +271,13 @@ UPDATING
     C:\Program Files\Deskbridge.
 
 USING THE CLIENT
-  The left pane holds every setting; the remote screen is on the right.
-  The narrow strip between them hides or shows the pane.
+  The left pane holds every setting, in three sections (Connection,
+  Picture, Remote PC); the remote screen is on the right. The narrow
+  strip between them hides or shows the pane.
+
+  The client follows Windows: light or dark, whichever Windows is set
+  to for apps, with your accent colour on the Connect button and the
+  switches. It changes over by itself when the Windows setting does.
 
   The pane starts hidden. On launch the client reopens the tabs that
   were open when it was last closed (each saved connection among them
@@ -283,15 +288,17 @@ USING THE CLIENT
 
   SEVERAL CONNECTIONS AT ONCE
   Each connection has a tab in the strip above the remote screen,
-  labelled with its connection name. To open another, pick or type it in
+  labelled with its connection name and a dot: green when connected,
+  amber while connecting, grey when not connected, and your accent
+  colour while another PC is in control. To open another, pick or type it in
   the pane and click Connect: it gets a tab of its own and the ones
   already open stay connected (up to 12).
 
   - Click a tab to switch to it. Ctrl+Alt+PageDown and Ctrl+Alt+PageUp
     step to the next and previous tab, which also works in full screen.
-  - The strip ends with "Send" (the same menu as the pane's "Send to
-    remote PC": Ctrl+Alt+Del, Lock, Task Manager and so on) and "Full
-    screen", so neither needs the pane open.
+  - The strip ends with two icons; rest the pointer on one to see its
+    name. "Send to remote PC" opens a menu (Ctrl+Alt+Del, Lock, Task
+    Manager and so on) and "Full screen" does what it says.
   - In full screen the strip is put away. Rest the pointer at the very
     top edge of the screen, in the middle, and it drops down as a
     toolbar: the tabs, Send, and "Exit full screen". It goes away once
@@ -308,7 +315,7 @@ USING THE CLIENT
   - The tabs behind stay connected at two frames a second, without
     sound or video for motion, so they cost little and their pictures
     are current when you switch to them.
-  - Frames per second, picture quality and the tick boxes belong to each
+  - Frames per second, picture quality and the switches belong to each
     connection: the pane shows those of the tab in front, changing one
     changes it for that connection only, and each saved connection
     remembers its own. A connection saved before version 1.7.0 starts
@@ -374,7 +381,7 @@ USING THE CLIENT
                                already in the list, with another
                                display or resolution).
   Computer / Port / Password   Where to connect: the remote PC's name
-                               or IP address. Tick "Remember password"
+                               or IP address. Switch on "Remember password"
                                to keep this connection's password
                                (encrypted for your Windows account).
   Save                         Keeps what is in the boxes without
@@ -447,12 +454,13 @@ USING THE CLIENT
                                changes: smoother, and far less work when
                                idle. The pane shows "Screen capture:
                                fast" when it is in use. If the picture
-                               misbehaves, untick it to go back to the
+                               misbehaves, switch it off to go back to the
                                standard method; Deskbridge also falls
                                back by itself if fast capture fails.
-  Full screen                  Also Ctrl+Alt+Enter, which is the way
+  Full screen                  (An icon at the end of the strip of
+                               tabs.) Also Ctrl+Alt+Enter, which is the way
                                back out.
-  Send to remote PC            A menu of things that cannot be typed
+  Send to remote PC            (The other icon there.) A menu of things that cannot be typed
                                across: Ctrl+Alt+Del (also Ctrl+Alt+End
                                on the keyboard), Lock, Task Manager,
                                Sign out, Restart and Shut down. The
@@ -496,11 +504,11 @@ VIDEO FOR MOTION
   - The pane shows which encoder and decoder are in use the first time
     video starts. You want "hardware" for the encoder and "on the
     graphics card" for the decoder. If the encoder says otherwise and
-    the Arm PC runs hot, untick the option.
+    the Arm PC runs hot, switch the option off.
   - "Picture quality" sets the video bit rate; "Frames per second" its
     frame rate.
   - If anything goes wrong with the encoder or decoder, Deskbridge falls
-    back to the standard method by itself. Untick "Use H.265 video for
+    back to the standard method by itself. Switch off "Use H.265 video for
     motion" to switch it off altogether.
   - Details of what the server tried are in deskbridge.log.
 
@@ -525,7 +533,7 @@ COPY AND PASTE
     copied on, such as live links to another program's document.
   - On the Arm PC, copy and paste works while someone is signed in (not
     from the sign-in screen).
-  - Untick "Share copy and paste" in the client to switch it off.
+  - Switch off "Share copy and paste" in the client to stop it.
 
   DRAGGING FILES ONTO THE REMOTE SCREEN
   Drag files or folders from File Explorer on this PC and drop them on

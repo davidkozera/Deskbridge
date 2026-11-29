@@ -149,20 +149,20 @@ const (
 	wsVScroll          = 0x00200000
 	wsClipSiblings     = 0x04000000
 
-	idConnect    = 1 // IDOK, so Enter in the pane connects
-	idRemember   = 101
-	idFPS        = 102
-	idQuality    = 103
-	idAudio      = 104
-	idSleep      = 105
-	idFullscreen = 106
-	idToggle     = 107
-	idClipboard  = 108
-	idVideo      = 109
-	idFast       = 110
+	idConnect   = 1 // IDOK, so Enter in the pane connects
+	idRemember  = 101
+	idFPS       = 102
+	idQuality   = 103
+	idAudio     = 104
+	idSleep     = 105
+	idToggle    = 107
+	idClipboard = 108
+	idVideo     = 109
+	idFast      = 110
 
-	paneWidth   = 264 // at 96 dpi
-	toggleWidth = 16
+	paneWidth   = 280 // at 96 dpi
+	paneMargin  = 16
+	toggleWidth = 14
 )
 
 type wndClassEx struct {
@@ -322,7 +322,7 @@ var (
 	hVideo, hFast                                   uintptr
 	hVersion                                        uintptr
 	statusTop                                       int // where the status text starts, at 96 dpi
-	hFullscreen, hStatus, hToggle                   uintptr
+	hStatus, hToggle                                uintptr
 	paneCtls                                        []uintptr
 
 	cur        atomic.Pointer[link] // the connection in front; nil when that tab is not connected
@@ -359,7 +359,12 @@ var (
 func u16ptr(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
 func sc(v int) int            { return v * dpi / 96 }
 
-func setText(h uintptr, s string) { pSetWindowText.Call(h, uintptr(unsafe.Pointer(u16ptr(s)))) }
+func setText(h uintptr, s string) {
+	pSetWindowText.Call(h, uintptr(unsafe.Pointer(u16ptr(s))))
+	if buttons[h] != nil { // one drawn by the client: show the new label
+		pInvalidateRect.Call(h, 0, 0)
+	}
+}
 
 func getText(h uintptr) string {
 	var buf [512]uint16
@@ -367,13 +372,14 @@ func getText(h uintptr) string {
 	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
 }
 
-func checked(h uintptr) bool { r, _, _ := pSendMessage.Call(h, 0x00F0, 0, 0); return r == 1 }
+// The pane's switches are drawn by the client (see theme.go), which also
+// keeps how each is set.
+func checked(h uintptr) bool { b := buttons[h]; return b != nil && b.on }
 func setChecked(h uintptr, on bool) {
-	v := uintptr(0)
-	if on {
-		v = 1
+	if b := buttons[h]; b != nil && b.on != on {
+		b.on = on
+		pInvalidateRect.Call(h, 0, 0)
 	}
-	pSendMessage.Call(h, 0x00F1, v, 0)
 }
 
 func comboValue(h uintptr, choices []int) int {
@@ -426,6 +432,7 @@ func main() {
 	runtime.LockOSThread()
 	pSetDpiCtx.Call(^uintptr(3))
 	enableVisualStyles()
+	allowDarkMenus()
 
 	inst, _, _ = pGetModuleHandle.Call(0)
 	arrow, _, _ = pLoadCursor.Call(0, 32512)
@@ -435,7 +442,7 @@ func main() {
 	mainClass, viewClass, tabsClass := u16ptr("DeskbridgeMain"), u16ptr("DeskbridgeView"), u16ptr("DeskbridgeTabs")
 	appIcon, _, _ := pLoadIcon.Call(inst, 1) // the icon stamped into the .exe, if any
 	wc := wndClassEx{wndProc: syscall.NewCallback(mainProc), instance: inst, cursor: arrow, icon: appIcon, iconSm: appIcon,
-		background: 16 /* COLOR_BTNFACE+1 */, className: mainClass}
+		className: mainClass} // its background is painted in the theme's colour (see erasePane)
 	wc.size = uint32(unsafe.Sizeof(wc))
 	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
 	vc := wndClassEx{wndProc: syscall.NewCallback(viewProc), instance: inst, cursor: arrow, className: viewClass}
@@ -457,15 +464,20 @@ func main() {
 	}
 	h := -int32(9 * dpi / 72)
 	hFont, _, _ = pCreateFont.Call(uintptr(h), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16ptr("Segoe UI"))))
+	makeFonts()
+	look = readPalette()
 
 	buildPane()
 	// It clips around its siblings so that the Take control button, which
 	// sits on top of it, is not painted over.
 	hView, _, _ = pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(viewClass)), 0, wsChild|wsVisible|wsClipSiblings, 0, 0, 10, 10, hMain, 0, inst, 0)
-	hTake = control("BUTTON", "Another PC is in control  -  Take control", 0, 0, 0, 0, 300, 30, idTake)
+	hTake = control("BUTTON", "Another PC is in control  -  Take control", bsOwnerDraw, 0, 0, 0, 300, 30, idTake)
+	adopt(hTake, btnAccent, idTake)
 	paneCtls = paneCtls[:len(paneCtls)-1] // not part of the pane: it comes and goes on its own
 	pShowWindow.Call(hTake, 0)
 	hTabs, _, _ = pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(tabsClass)), 0, wsChild, 0, 0, 10, 10, hMain, 0, inst, 0)
+	makeTips()
+	applyLook()
 	loadSettings()
 	startClipboard()
 	setupFileDrop()
@@ -564,103 +576,135 @@ func control(class, text string, style, exStyle uintptr, x, y, w, h, id int) uin
 func buildPane() {
 	const (
 		esAutoHScroll, esPassword, esNumber = 0x80, 0x20, 0x2000
-		bsDefPush, bsAutoCheck              = 0x1, 0x3
 		cbsDropDownList                     = 0x3
 		clientEdge                          = 0x200
-		m, w                                = 14, paneWidth - 28
+		m, w                                = paneMargin, paneWidth - 2*paneMargin
+		gap                                 = 8
 	)
 	y := 14
-	label := func(text string) {
-		control("STATIC", text, 0, 0, m, y, w, 18, 0)
-		y += 20
-	}
-	edit := func(style uintptr) uintptr {
-		h := control("EDIT", "", style|esAutoHScroll|wsTabStop, clientEdge, m, y, w, 24, 0)
-		y += 34
+	text := func(s string, x, wide, ink int) uintptr {
+		h := control("STATIC", s, 0, 0, x, y, wide, 18, 0)
+		statics[h] = ink
 		return h
 	}
-	check := func(id int, text string) uintptr {
-		h := control("BUTTON", text, bsAutoCheck|wsTabStop, 0, m, y, w, 22, id)
+	// A section starts with its name; all but the first have a hairline
+	// above them.
+	section := func(name string) {
+		if len(rules) > 0 || y > 14 {
+			y += 4
+			rules = append(rules, y)
+			y += 12
+		}
+		h := control("STATIC", name, 0, 0, m, y, w, 22, 0)
+		pSendMessage.Call(h, wmSetFont, hFontBold, 1)
+		statics[h] = inkText
+		y += 28
+	}
+	label := func(s string) {
+		text(s, m, w, inkMuted)
+		y += 20
+	}
+	box := func(class string, style uintptr, x, wide, tall, id int) uintptr {
+		ex := uintptr(0)
+		if class == "EDIT" {
+			ex = clientEdge
+		}
+		h := control(class, "", style|wsTabStop, ex, x, y, wide, tall, id)
+		themed = append(themed, h)
+		return h
+	}
+	push := func(s string, kind, x, wide, tall, id int) uintptr {
+		h := control("BUTTON", s, bsOwnerDraw|wsTabStop, 0, x, y, wide, tall, id)
+		adopt(h, kind, id)
+		return h
+	}
+	toggle := func(id int, s string) uintptr {
+		h := push(s, btnSwitch, m, w, 24, id)
 		y += 28
 		return h
 	}
 
+	section("Connection")
 	label("Connection name")
 	// Type a name for a new one, or pick a saved one from the list.
-	hName = control("COMBOBOX", "", 0x2|0x40|wsVScroll|wsTabStop, 0, m, y, w, 240, idName)
+	hName = box("COMBOBOX", 0x2|0x40|wsVScroll, m, w, 240, idName)
 	y += 34
-	const portW = 66
-	control("STATIC", "Computer (name or IP)", 0, 0, m, y, w-portW-8, 18, 0)
-	control("STATIC", "Port", 0, 0, m+w-portW, y, portW, 18, 0)
+	const portW = 70
+	text("Computer (name or IP)", m, w-portW-gap, inkMuted)
+	text("Port", m+w-portW, portW, inkMuted)
 	y += 20
-	hHost = control("EDIT", "", esAutoHScroll|wsTabStop, clientEdge, m, y, w-portW-8, 24, 0)
-	hPort = control("EDIT", "", esNumber|esAutoHScroll|wsTabStop, clientEdge, m+w-portW, y, portW, 24, 0)
-	y += 34
+	hHost = box("EDIT", esAutoHScroll, m, w-portW-gap, 25, 0)
+	hPort = box("EDIT", esNumber|esAutoHScroll, m+w-portW, portW, 25, 0)
+	y += 35
 	label("Password")
-	hPass = edit(esPassword)
-	hRemember = check(idRemember, "Remember password")
+	hPass = box("EDIT", esPassword|esAutoHScroll, m, w, 25, 0)
+	y += 33
+	hRemember = toggle(idRemember, "Remember password")
+	y += 4
+	// Connect is the one that matters, so it stands out.
+	hConnect = push("Connect", btnAccent, m, w, 34, idConnect)
+	y += 34 + gap
 	// Save keeps what is in the boxes (and is how a connection is renamed);
 	// Forget removes the one named.
 	// More holds exporting the list to a file and importing it.
-	const third = (w - 12) / 3
-	hSave = control("BUTTON", "Save", wsTabStop, 0, m, y, third, 26, idSave)
-	hForget = control("BUTTON", "Forget", wsTabStop, 0, m+third+6, y, third, 26, idForget)
-	hMore = control("BUTTON", "More  \u25BE", wsTabStop, 0, m+2*(third+6), y, w-2*(third+6), 26, idMore)
+	const third = (w - 2*gap) / 3
+	hSave = push("Save", btnPlain, m, third, 28, idSave)
+	hForget = push("Forget", btnPlain, m+third+gap, third, 28, idForget)
+	hMore = push("More", btnMenu, m+2*(third+gap), w-2*(third+gap), 28, idMore)
 	pEnableWindow.Call(hForget, 0)
-	y += 34
-	hConnect = control("BUTTON", "Connect", bsDefPush|wsTabStop, 0, m, y, w, 32, idConnect)
-	y += 50
+	y += 28 + gap
 
+	section("Picture")
 	label("Remote display")
-	hMonitor = control("COMBOBOX", "", cbsDropDownList|wsVScroll|wsTabStop, 0, m, y, w, 240, idMonitor)
+	hMonitor = box("COMBOBOX", cbsDropDownList|wsVScroll, m, w, 240, idMonitor)
 	pEnableWindow.Call(hMonitor, 0)
-	y += 36
+	y += 34
 	label("Remote resolution")
-	hRes = control("COMBOBOX", "", cbsDropDownList|wsVScroll|wsTabStop, 0, m, y, w, 320, idResolution)
-	y += 36
+	hRes = box("COMBOBOX", cbsDropDownList|wsVScroll, m, w, 320, idResolution)
+	y += 34
 	// Frames per second and picture quality share a row.
-	const half = (w - 8) / 2
-	control("STATIC", "Frames per second", 0, 0, m, y, half, 18, 0)
-	control("STATIC", "Picture quality", 0, 0, m+half+8, y, half, 18, 0)
+	const half = (w - gap) / 2
+	text("Frames per second", m, half, inkMuted)
+	text("Picture quality", m+half+gap, half, inkMuted)
 	y += 20
 	pair := func(id, x int, choices []int, suffix string) uintptr {
-		h := control("COMBOBOX", "", cbsDropDownList|wsVScroll|wsTabStop, 0, x, y, half, 240, id)
+		h := box("COMBOBOX", cbsDropDownList|wsVScroll, x, half, 240, id)
 		for _, c := range choices {
 			pSendMessage.Call(h, 0x0143, 0, uintptr(unsafe.Pointer(u16ptr(strconv.Itoa(c)+suffix)))) // CB_ADDSTRING
 		}
 		return h
 	}
 	hFPS = pair(idFPS, m, fpsChoices, "")
-	hQuality = pair(idQuality, m+half+8, qualityChoices, " %")
+	hQuality = pair(idQuality, m+half+gap, qualityChoices, " %")
 	y += 36
-	hAudio = check(idAudio, "Play sound from the remote PC")
-	hSleep = check(idSleep, "Let the remote PC go to sleep")
-	hClip = check(idClipboard, "Share copy and paste")
-	hVideo = check(idVideo, "Use H.265 video for motion")
-	hFast = check(idFast, "Fast screen capture")
-	y += 8
-	hFullscreen = control("BUTTON", "Full screen  (Ctrl+Alt+Enter)", wsTabStop, 0, m, y, w, 30, idFullscreen)
-	y += 36
-	hSend = control("BUTTON", "Send to remote PC  \u25BE", wsTabStop, 0, m, y, w, 30, idSend)
-	pEnableWindow.Call(hSend, 0)
-	y += 40
-	// Shown only when a newer version is available (see update.go), so it
-	// is kept out of the list of controls that follow the pane.
-	hUpdate = control("BUTTON", "Update", wsTabStop, 0, m, y, w, 30, idUpdate)
-	paneCtls = paneCtls[:len(paneCtls)-1]
-	pShowWindow.Call(hUpdate, 0)
-	y += 44
+	hVideo = toggle(idVideo, "Use H.265 video for motion")
+	hFast = toggle(idFast, "Fast screen capture")
+
+	section("Remote PC")
+	hAudio = toggle(idAudio, "Play sound from the remote PC")
+	hClip = toggle(idClipboard, "Share copy and paste")
+	hSleep = toggle(idSleep, "Let the remote PC go to sleep")
+	y += 10
+	// "Full screen" and "Send to remote PC" are the two icons at the end
+	// of the strip of tabs, which is there whenever a connection is.
 	statusTop = y
 	hStatus = control("STATIC", "Not connected.", 0, 0, m, y, w, 200, 0)
-	// Pinned to the bottom of the pane by layout(): this client's version
-	// and the connected server's.
+	statics[hStatus] = inkText
+	// Pinned to the bottom of the pane by layout(): the Update button,
+	// which shows only when a newer version is available (see update.go)
+	// and so is kept out of the list of controls that follow the pane; and
+	// under it this client's version and the connected server's.
+	hUpdate = push("Update", btnAccent, m, w, 32, idUpdate)
+	paneCtls = paneCtls[:len(paneCtls)-1]
+	pShowWindow.Call(hUpdate, 0)
 	hVersion = control("STATIC", "", 0, 0, m, y+204, w, versionLineH, 0)
+	statics[hVersion] = inkMuted
 	refreshVersionLine()
 
 	// The collapse strip is not part of the pane: it stays visible.
 	hToggle, _, _ = pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(u16ptr("BUTTON"))), uintptr(unsafe.Pointer(u16ptr("<"))),
-		wsChild|wsVisible, 0, 0, 10, 10, hMain, idToggle, inst, 0)
-	pSendMessage.Call(hToggle, wmSetFont, hFont, 1)
+		wsChild|wsVisible|bsOwnerDraw, 0, 0, 10, 10, hMain, idToggle, inst, 0)
+	adopt(hToggle, btnStrip, idToggle)
 
 	setText(hPort, proto.DefaultPort)
 	showResolutions()
@@ -670,7 +714,6 @@ func buildPane() {
 	setChecked(hClip, true)
 	setChecked(hVideo, true)
 	setChecked(hFast, true)
-	pEnableWindow.Call(hFullscreen, 0)
 }
 
 // layout places the pane, the collapse strip and the remote view.
@@ -747,12 +790,24 @@ func layout() {
 	pMoveWindow.Call(hTake, uintptr(x+max(cw-x-bw, 0)/2), uintptr(takeY), uintptr(bw), uintptr(sc(30)), 1)
 	showTakeControl()
 
-	// The version line sits at the bottom of the pane; the status text
-	// takes whatever height is left above it.
-	const m, w = 14, paneWidth - 28
-	versionY := max(ch-sc(versionLineH+10), sc(statusTop+24))
+	// The version line sits at the bottom of the pane, with the Update
+	// button above it when there is one; the status text takes whatever
+	// height is left above them.
+	const m, w = paneMargin, paneWidth - 2*paneMargin
+	lowest := sc(statusTop + 24)
+	if updateOffered {
+		lowest += sc(32 + 18)
+	}
+	versionY := max(ch-sc(versionLineH+10), lowest)
+	statusEnd := versionY - sc(8)
+	if updateOffered {
+		statusEnd = versionY - sc(32+10)
+		pMoveWindow.Call(hUpdate, uintptr(sc(m)), uintptr(statusEnd), uintptr(sc(w)), uintptr(sc(32)), 1)
+		statusEnd -= sc(8)
+	}
 	pMoveWindow.Call(hVersion, uintptr(sc(m)), uintptr(versionY), uintptr(sc(w)), uintptr(sc(versionLineH)), 1)
-	pMoveWindow.Call(hStatus, uintptr(sc(m)), uintptr(sc(statusTop)), uintptr(sc(w)), uintptr(max(versionY-sc(statusTop)-sc(8), sc(16))), 1)
+	pMoveWindow.Call(hStatus, uintptr(sc(m)), uintptr(sc(statusTop)), uintptr(sc(w)), uintptr(max(statusEnd-sc(statusTop), sc(16))), 1)
+	placeTips()
 }
 
 const versionLineH = 54 // three lines
@@ -1480,8 +1535,26 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 	case wmSize:
 		layout()
 		return 0
+	case wmEraseBkgnd:
+		erasePane(wParam)
+		return 1
+	case wmDrawItem:
+		if drawButton((*drawItem)(unsafe.Pointer(lParam))) {
+			return 1
+		}
+	case wmCtlColorStatic, wmCtlColorEdit, wmCtlColorList:
+		if r, ok := colourControl(message, wParam, lParam); ok {
+			return r
+		}
+	case wmSettingChange, wmSysColorChange, wmThemeChanged, wmDwmColorChange:
+		lookChanged()
+	case wmGetDefID: // Enter in one of the pane's boxes connects
+		return 0x534B<<16 | idConnect
 	case wmCommand:
 		id, code := int(wParam&0xFFFF), int(wParam>>16&0xFFFF)
+		if code == 0 {
+			buttonClicked(lParam)
+		}
 		switch {
 		case id == idConnect && code == 0:
 			connectClicked()
@@ -1510,16 +1583,10 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 		case (id == idFPS || id == idQuality) && code == 1, // CBN_SELCHANGE
 			(id == idAudio || id == idSleep || id == idRemember || id == idClipboard || id == idVideo || id == idFast) && code == 0:
 			applySettings()
-		case id == idFullscreen && code == 0:
-			if cur.Load() != nil {
-				toggleFullscreen()
-			}
 		case id == idUpdate && code == 0:
 			startUpdate()
 		case id == idMonitor && code == 1: // CBN_SELCHANGE
 			displayPicked()
-		case id == idSend && code == 0:
-			sendMenu()
 		case id == idToggle && code == 0:
 			collapsed = !collapsed
 			layout()
