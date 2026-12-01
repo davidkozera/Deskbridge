@@ -40,8 +40,7 @@ C:\Program Files\Deskbridge as an administrator, then restart the PC.
 
 The version number is shown in setup's title and in each program's
 Properties > Details. The bottom of the client's left pane shows the
-client's version, the version of the server it is connected to, and
-how many frames a second are arriving.
+client's version and the version of the server it is connected to.
 
 INTERNET
   Normally the client reaches a PC by its own address, which only works
@@ -106,7 +105,8 @@ INTERNET
   From then on, opening a saved connection tries the PC's own address
   first. If that has not answered within a second and a half, the relay
   is tried as well, and whichever answers is used (the PC's own address
-  if both do). The bottom of the pane says which: "Local network" or
+  if both do). The connection card (click the signal bars at the end
+  of the strip of tabs) says which: "Local network" or
   "Internet (relay)". Checking and
   updating saved servers works through the relay in the same way.
 
@@ -115,9 +115,9 @@ INTERNET
   The server measures what the connection carries and fits the picture
   to it: a large change is sent in pieces, top of the screen first,
   photographs are compressed a little harder, and video for motion
-  starts sooner and at a bit rate the connection can take. The bottom
-  of the pane shows what was measured, for example
-  "Internet (relay) | 14 Mbit/s | 85 ms". No speed is shown while the
+  starts sooner and at a bit rate the connection can take. The
+  connection card shows what was measured: the speed and the round
+  trip. The speed reads "As fast as a local network" while the
   connection has not been seen to hold anything up, as on a local
   network, where nothing changes. "Video for motion" makes the biggest
   difference on a slow connection; keep it ticked.
@@ -286,6 +286,21 @@ USING THE CLIENT
   opens on its own when details are missing, a connection fails, or you
   close the last connection.
 
+  YOUR PCS
+  While no connection is open, the right-hand side shows a card for
+  each saved connection: a small picture of its screen as it was last
+  seen, its name, and how its PC is: "Online" with its version, "Not
+  answering", "Password not accepted", or "Password not saved". Click a
+  card to connect; one without a saved password asks for it first.
+
+  - Only connections saved with "Remember password" can say whether
+    their PC is online: the client asks them quietly, once a minute
+    while the cards are on show, without disturbing anyone using them.
+  - The pictures are kept in your Windows profile (in the folder
+    AppData\Roaming\Deskbridge\previews), encrypted for your Windows
+    account like the remembered passwords, and each is deleted when
+    you Forget its connection.
+
   SEVERAL CONNECTIONS AT ONCE
   Each connection has a tab in the strip above the remote screen,
   labelled with its connection name and a dot: green when connected,
@@ -296,15 +311,25 @@ USING THE CLIENT
 
   - Click a tab to switch to it. Ctrl+Alt+PageDown and Ctrl+Alt+PageUp
     step to the next and previous tab, which also works in full screen.
-  - The strip ends with two icons; rest the pointer on one to see its
-    name. "Send to remote PC" opens a menu (Ctrl+Alt+Del, Lock, Task
-    Manager and so on) and "Full screen" does what it says.
+  - The strip ends with three icons; rest the pointer on one to see
+    its name. The signal bars show how good the connection in front is,
+    one to four of them, and open a card with the details: how the
+    connection reaches the PC, its speed and round trip as the server
+    measures them, the frames arriving each second, and the remote
+    screen's size. (Few frames arrive while nothing on the remote
+    screen is changing; that is normal.) Click the bars again, or the
+    remote screen, to close it. "Send to remote PC" opens a menu
+    (Ctrl+Alt+Del, Lock, Task Manager and so on) and "Full screen" does
+    what it says.
   - In full screen the strip is put away. Rest the pointer at the very
-    top edge of the screen, in the middle, and it drops down as a
-    toolbar: the tabs, Send, and "Exit full screen". It goes away once
-    the pointer has left it. It appears only over the middle of the
-    screen, so the remote PC's own top corners stay within reach, and
-    not for a pointer that is only passing the edge.
+    top edge of the screen, in the middle, and it slides down as a
+    toolbar: the tabs, the same icons, and "Exit full screen". It
+    slides away once the pointer has left it. It is only as wide as it
+    needs to be, so the remote PC's own top corners stay within reach,
+    and it does not appear for a pointer that is only passing the edge.
+    Drag it by the dots at its left-hand end to move it along the top
+    edge, out of the way of what is under it; click the pin at its
+    right-hand end to keep it on show. Both are remembered.
   - Click a tab's x, or middle-click the tab, to close that connection.
     The pane's Disconnect button closes the tab in front.
   - The tab in front is the one you see and control. It alone gets the
@@ -433,7 +458,8 @@ USING THE CLIENT
                                while all displays are shown together.
   Frames per second            Up to 120. This is a ceiling, not a
                                promise: the rate actually arriving is
-                               shown at the bottom of the pane. Lower it
+                               on the connection card (the signal
+                               bars in the strip of tabs). Lower it
                                on a slow network. Above 60 needs the
                                remote PC's display set to a refresh rate
                                that high, and a screen on this PC that
@@ -543,12 +569,19 @@ COPY AND PASTE
   dropped them and presses Ctrl+V there, and Windows on the remote PC
   shows its copy progress window.
 
+  A card in the bottom right-hand corner of the client shows them on
+  their way: the file being sent, how much has gone, and how fast. Its x
+  stops them (the remote PC then says the copy failed). The same card
+  appears when files copied on this PC are pasted on the remote one.
+  Files coming the other way are copied by File Explorer on this PC,
+  which shows its own progress.
+
   - Drop on a folder window or the desktop and the files land there.
     Dropping on a folder's icon puts them in the folder that is open,
     not inside the icon's folder.
   - The click is a real click on the remote PC, so drop on the window
     you mean rather than on a button or a link.
-  - It needs "Share copy and paste" ticked, and it replaces what is on
+  - It needs "Share copy and paste" switched on, and it replaces what is on
     the remote PC's clipboard.
   - With a server older than 1.7.0 the files reach the remote PC's
     clipboard but are not pasted for you: click where you want them and

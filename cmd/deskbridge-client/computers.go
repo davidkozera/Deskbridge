@@ -307,6 +307,7 @@ func forgetComputer() {
 	if i < 0 {
 		return
 	}
+	forgetThumb(computers[i].name)
 	computers = append(computers[:i], computers[i+1:]...)
 	pickedName = ""
 	setText(hName, "")
@@ -321,6 +322,7 @@ func forgetComputer() {
 	saveSettings()
 	refreshConnectButton()
 	pSetFocus.Call(hName)
+	pInvalidateRect.Call(hView, 0, 0) // its card goes from the home screen
 }
 
 // computerLines is the saved list in the form kept in the settings file:

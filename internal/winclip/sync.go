@@ -34,6 +34,13 @@ type Sync struct {
 	// could not be listed here and so were never sent. It may run on any
 	// goroutine.
 	Shown func(id uint32, ok bool)
+	// Offered is called, if set, when files from this PC go on offer to
+	// the other one: how many, and their size in all. Sending is called as
+	// each piece of one of them has been sent: the file's position in the
+	// offer, its path as listed, how far into it the piece ends, and its
+	// size. Both may run on any goroutine.
+	Offered func(id uint32, files int, bytes int64)
+	Sending func(id, index uint32, rel string, end, size int64)
 
 	hwnd   uintptr
 	cur    atomic.Pointer[Peer]
@@ -69,6 +76,7 @@ const taskMessage = 0x8000 + 1
 func (s *Sync) Start() bool {
 	s.streams = map[*proto.FetchStream]bool{}
 	s.fetches = make(chan fetchJob, 64)
+	s.server.OnSend = s.Sending
 	ready := make(chan uintptr, 1)
 	go s.thread(ready)
 	s.hwnd = <-ready
@@ -313,10 +321,28 @@ func (s *Sync) OfferFiles(files []string) uint32 {
 			}
 			return
 		}
-		s.server.Offer(gen, entries)
+		s.offer(gen, entries)
 		p.send(proto.MsgClipList, proto.EncodeList(gen, entries))
 	}()
 	return gen
+}
+
+func (s *Sync) offer(gen uint32, entries []proto.ListEntry) {
+	s.server.Offer(gen, entries)
+	if s.Offered != nil {
+		files, bytes := proto.Totals(entries)
+		s.Offered(gen, files, bytes)
+	}
+}
+
+// CancelOffer takes back the files on offer to the other PC, stopping a
+// copy of them that is under way there. Safe to call from any goroutine.
+func (s *Sync) CancelOffer() {
+	p := s.cur.Load()
+	gen := s.gen.Add(1)
+	if s.server.Clear() && p != nil {
+		go p.send(proto.MsgClipList, proto.EncodeList(gen, nil))
+	}
 }
 
 // localChanged reacts to something being copied on this PC. Clipboard
@@ -363,7 +389,7 @@ func (s *Sync) announce(force bool) {
 				}
 				return
 			}
-			s.server.Offer(gen, entries)
+			s.offer(gen, entries)
 			p.send(proto.MsgClipList, proto.EncodeList(gen, entries))
 		}()
 	case len(formats) > 0:

@@ -221,6 +221,12 @@ func DecodeFetchData(p []byte) (id, index uint32, offset int64, status byte, dat
 // this PC. It only ever reads files from that list, chosen by position;
 // the other PC never supplies a path.
 type FileServer struct {
+	// OnSend, if set before the server is used, is called as each piece of
+	// a file has gone to the other PC: which offer and file, the file's
+	// path as listed, how far into it the piece ends, and its size. It
+	// runs on whichever goroutine is serving.
+	OnSend func(id, index uint32, rel string, end, size int64)
+
 	mu      sync.Mutex
 	active  bool
 	id      uint32
@@ -299,12 +305,40 @@ func (s *FileServer) Serve(r FetchReq, send func(t byte, p []byte) error, cancel
 		case remaining == int64(m):
 			status = FetchWindowDone
 		}
-		if send(MsgClipFetchData, encodeFetchData(r, off, status, buf[:m])) != nil || status != FetchMore {
+		failed := send(MsgClipFetchData, encodeFetchData(r, off, status, buf[:m])) != nil
+		if !failed && s.OnSend != nil && status != FetchError {
+			if rel, size, ok := s.entry(r); ok {
+				s.OnSend(r.ID, r.Index, rel, off+int64(m), size)
+			}
+		}
+		if failed || status != FetchMore {
 			return
 		}
 		off += int64(m)
 		remaining -= int64(m)
 	}
+}
+
+// entry looks up the file a request is for, if it is still on offer.
+func (s *FileServer) entry(r FetchReq) (rel string, size int64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.active || r.ID != s.id || int(r.Index) >= len(s.entries) {
+		return "", 0, false
+	}
+	e := s.entries[r.Index]
+	return e.Rel, e.Size, true
+}
+
+// Totals counts the files in a list (folders aside) and their bytes.
+func Totals(entries []ListEntry) (files int, bytes int64) {
+	for _, e := range entries {
+		if !e.Dir {
+			files++
+			bytes += e.Size
+		}
+	}
+	return files, bytes
 }
 
 // FetchStream is the reading end: it looks like an ordinary file being read

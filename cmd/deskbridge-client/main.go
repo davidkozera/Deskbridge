@@ -440,6 +440,7 @@ func main() {
 	clipOn.Store(true)
 
 	mainClass, viewClass, tabsClass := u16ptr("DeskbridgeMain"), u16ptr("DeskbridgeView"), u16ptr("DeskbridgeTabs")
+	cardClass := u16ptr("DeskbridgeCard")
 	appIcon, _, _ := pLoadIcon.Call(inst, 1) // the icon stamped into the .exe, if any
 	wc := wndClassEx{wndProc: syscall.NewCallback(mainProc), instance: inst, cursor: arrow, icon: appIcon, iconSm: appIcon,
 		className: mainClass} // its background is painted in the theme's colour (see erasePane)
@@ -451,6 +452,9 @@ func main() {
 	tc := wndClassEx{wndProc: syscall.NewCallback(tabsProc), instance: inst, cursor: arrow, className: tabsClass}
 	tc.size = uint32(unsafe.Sizeof(tc))
 	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&tc)))
+	cc := wndClassEx{wndProc: syscall.NewCallback(cardProc), instance: inst, cursor: arrow, className: cardClass}
+	cc.size = uint32(unsafe.Sizeof(cc))
+	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&cc)))
 
 	const cwUseDefault = 0x80000000
 	const wsExControlParent = 0x00010000
@@ -476,9 +480,12 @@ func main() {
 	paneCtls = paneCtls[:len(paneCtls)-1] // not part of the pane: it comes and goes on its own
 	pShowWindow.Call(hTake, 0)
 	hTabs, _, _ = pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(tabsClass)), 0, wsChild, 0, 0, 10, 10, hMain, 0, inst, 0)
+	makeCards(cardClass)
 	makeTips()
 	applyLook()
 	loadSettings()
+	loadThumbs()
+	barSlide = sc(tabsHeight)
 	startClipboard()
 	setupFileDrop()
 	pSetTimer.Call(hMain, timerFrameRate, 1000, 0) // drives the frame-rate readout
@@ -529,6 +536,7 @@ func main() {
 	}
 	collapsed = len(tabs) > 0
 	layout()
+	homeRefresh()
 	pShowWindow.Call(hMain, 1)
 	if collapsed {
 		pSetFocus.Call(hView)
@@ -769,16 +777,11 @@ func layout() {
 	case len(tabs) > 0 && !fullscreen:
 		y = sc(tabsHeight)
 		takeY += y
+		shapeStrip(max(cw-x, 0), y)
 		pMoveWindow.Call(hTabs, uintptr(x), 0, uintptr(max(cw-x, 0)), uintptr(y), 1)
 		pShowWindow.Call(hTabs, 8)
 	case len(tabs) > 0:
-		bx, bw := barSpan(cw)
-		pMoveWindow.Call(hTabs, uintptr(bx), 0, uintptr(bw), uintptr(sc(tabsHeight)), 1)
-		show := uintptr(0)
-		if barShown {
-			show = 8
-		}
-		pShowWindow.Call(hTabs, show)
+		placeBar()
 		takeY += sc(tabsHeight) // clear of where the toolbar appears
 	default:
 		pShowWindow.Call(hTabs, 0)
@@ -808,9 +811,10 @@ func layout() {
 	pMoveWindow.Call(hVersion, uintptr(sc(m)), uintptr(versionY), uintptr(sc(w)), uintptr(sc(versionLineH)), 1)
 	pMoveWindow.Call(hStatus, uintptr(sc(m)), uintptr(sc(statusTop)), uintptr(sc(w)), uintptr(max(statusEnd-sc(statusTop), sc(16))), 1)
 	placeTips()
+	placeCards(x, y, cw, ch)
 }
 
-const versionLineH = 54 // three lines
+const versionLineH = 36 // two lines
 
 // refreshVersionLine fills in the line at the bottom of the pane.
 func refreshVersionLine() {
@@ -824,33 +828,11 @@ func refreshVersionLine() {
 			}
 		}
 	}
-	// A line each, so that long version names (1.11.0-alpha.2) fit.
+	// A line each, so that long version names (1.11.0-alpha.2) fit. How
+	// the connection is doing is on the card under the signal bars.
 	line := "Client " + proto.Version + "\r\nServer " + server
-	if cur.Load() != nil && measuredFPS >= 0 {
-		// What is actually arriving, which can be well under the setting.
-		line += "   |   " + strconv.Itoa(measuredFPS) + " fps"
-	}
-	// The last line: how the connection in front reaches its PC.
-	// With what the server has measured: the speed, if the connection
-	// turned out slower than a local network (the picture is then sized to
-	// fit it), and the round trip.
-	switch l := cur.Load(); {
-	case l != nil:
-		how := "Local network"
-		if l.relayed {
-			how = "Internet (relay)"
-		}
-		if k := l.linkKbit.Load(); k >= 10000 {
-			how += " | " + strconv.FormatInt(k/1000, 10) + " Mbit/s"
-		} else if k > 0 {
-			how += " | " + strconv.FormatFloat(float64(k)/1000, 'f', 1, 64) + " Mbit/s"
-		}
-		if ms := l.linkMs.Load(); ms > 0 {
-			how += " | " + strconv.Itoa(int(ms)) + " ms"
-		}
-		line += "\r\n" + how
-	case relayAddress != "":
-		line += "\r\nInternet access: on"
+	if cur.Load() == nil && relayAddress != "" {
+		line = "Client " + proto.Version + "\r\nInternet access: on"
 	}
 	setText(hVersion, line)
 }
@@ -860,6 +842,7 @@ func refreshVersionLine() {
 var (
 	framesShown atomic.Int32
 	measuredFPS = -1 // UI thread only; -1 until the first measurement
+	barsLevel   = -1 // UI thread only; how many signal bars the strip shows
 )
 
 func setStatus(s string) { setText(hStatus, s) }
@@ -977,6 +960,8 @@ func saveSettings() {
 		"fastcapture=" + b(checked(hFast)),
 		"remember=" + b(checked(hRemember)),
 		"channel=" + update.ChannelKey(int(releaseChannel.Load())),
+		"barpinned=" + b(barPinned),
+		"baroffset=" + strconv.Itoa(barOffset*96/dpi),
 	}
 	if relayAddress != "" {
 		if enc := dpapi(pCryptProtectData, []byte(relayKey)); enc != nil {
@@ -1055,6 +1040,12 @@ func loadSettings() {
 			setChecked(hRemember, v == "1")
 		case "channel":
 			releaseChannel.Store(int32(update.ChannelFromKey(v)))
+		case "barpinned":
+			barPinned = v == "1"
+		case "baroffset":
+			if n > -8000 && n < 8000 {
+				barOffset = sc(n)
+			}
 		case "relay":
 			if relay.CheckAddress(v) == nil {
 				savedRelay = v
@@ -1312,7 +1303,7 @@ func startClipboard() {
 		l := cur.Load()
 		return clipOn.Load() && (l == nil || l.inControl.Load())
 	}
-	c := &winclip.Sync{Enabled: sharing, Status: postStatus, Shown: dropShown}
+	c := &winclip.Sync{Enabled: sharing, Status: postStatus, Shown: dropShown, Offered: filesOffered, Sending: fileSending}
 	if c.Start() {
 		clip = c
 	}
@@ -1525,6 +1516,14 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			relayInfoArrived(tb)
 		}
 		return 0
+	case wmHome:
+		if homeShown() {
+			pInvalidateRect.Call(hView, 0, 0)
+		}
+		return 0
+	case wmTransfer:
+		transferChanged()
+		return 0
 	case wmControl: // wParam: the connection whose state of control changed
 		if tb := tabOfLink(wParam); tb != nil {
 			controlChanged(tb)
@@ -1686,21 +1685,41 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			dropTimer(wParam)
 			return 0
 		}
-		if wParam == timerBarShow || wParam == timerBarHide {
+		if wParam == timerBarShow || wParam == timerBarHide || wParam == timerBarSlide {
 			barTimer(wParam)
 			return 0
 		}
+		if wParam == timerHome {
+			homeRefresh()
+			return 0
+		}
+		if wParam == timerTransfer {
+			transferTick()
+			return 0
+		}
+		thumbsTick()
 		// Otherwise the once-a-second tick behind the frame-rate readout.
 		n := int(framesShown.Swap(0))
 		if cur.Load() == nil {
 			n = -1
 		}
-		if n != measuredFPS {
-			measuredFPS = n
-			refreshVersionLine()
+		measuredFPS = n
+		// The signal bars, and the card under them if it is open, follow
+		// what the server measures.
+		if l := cur.Load(); l != nil {
+			if level := qualityLevel(l); level != barsLevel {
+				barsLevel = level
+				pInvalidateRect.Call(hTabs, 0, 0)
+			}
+			if qualityShown {
+				pInvalidateRect.Call(hLinkCard, 0, 0)
+			}
 		}
 		return 0
 	case wmDestroy:
+		for _, tb := range tabs {
+			keepThumb(tb.l, tb.target.name)
+		}
 		saveSettings()
 		pPostQuitMessage.Call(0)
 		return 0
@@ -1710,7 +1729,8 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 }
 
 func toggleFullscreen() {
-	showBar(false) // the toolbar belongs to the mode being left
+	hideQuality()
+	barReset() // the toolbar belongs to the mode being left
 	h := hMain
 	const gwlStyle = ^uintptr(15) // -16
 	const swpFrameChanged, swpNoZOrder = 0x0020, 0x0004
@@ -1738,8 +1758,12 @@ func toggleFullscreen() {
 			pShowWindow.Call(h, 3)
 		}
 	}
+	barSlide = sc(tabsHeight)
 	layout()
 	pSetFocus.Call(hView)
+	if fullscreen && barPinned {
+		showBar(true)
+	}
 }
 
 // ---------- remote view ----------
@@ -1801,6 +1825,15 @@ func viewProc(h, message, wParam, lParam uintptr) uintptr {
 			queue(proto.MsgMouseBtn, append([]byte{b, d}, xy(x, y)...))
 		}
 		return 0
+	}
+	switch message {
+	case wmMouseMove, wmLButtonDown, wmMouseWheel:
+		if homeMouse(message, wParam, lParam) {
+			return 0
+		}
+		if message == wmLButtonDown {
+			hideQuality()
+		}
 	}
 	switch message {
 	case wmPaint:
@@ -1887,6 +1920,10 @@ func paint(h uintptr) {
 	var rc rect
 	pGetClientRect.Call(h, uintptr(unsafe.Pointer(&rc)))
 	cw, ch := int(rc.right), int(rc.bottom)
+	if homeShown() {
+		paintHome(hdc, cw, ch)
+		return
+	}
 	dx, dy, dw, dh, _, _ := destRect()
 	const blackness = 0x42
 	if dw == 0 || dh == 0 {

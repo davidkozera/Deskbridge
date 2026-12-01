@@ -393,6 +393,9 @@ func updateMessage(message, wParam uintptr) bool {
 	switch message {
 	case wmUpdateInfo:
 		refreshUpdate()
+		if homeShown() { // the cards say which PCs answered
+			pInvalidateRect.Call(hView, 0, 0)
+		}
 	case wmCheckServers:
 		checkServers()
 	case wmUpdateStatus:
