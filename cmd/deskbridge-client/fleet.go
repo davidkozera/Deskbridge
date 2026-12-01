@@ -114,6 +114,7 @@ func checkServers() {
 		}
 		wg.Wait()
 		savedServers.Store(&list)
+		checking.Store(false) // before the word goes out: whoever hears it may be waiting for this
 		pPostMessage.Call(hMain, wmUpdateInfo, 0, 0)
 	}()
 }

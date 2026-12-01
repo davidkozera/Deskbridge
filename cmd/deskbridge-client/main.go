@@ -705,6 +705,8 @@ func buildPane() {
 	hUpdate = push("Update", btnAccent, m, w, 32, idUpdate)
 	paneCtls = paneCtls[:len(paneCtls)-1]
 	pShowWindow.Call(hUpdate, 0)
+	// Between them, always there: look now for a newer version.
+	hCheck = push("Check for updates", btnPlain, m, w, 28, idCheck)
 	hVersion = control("STATIC", "", 0, 0, m, y+204, w, versionLineH, 0)
 	statics[hVersion] = inkMuted
 	refreshVersionLine()
@@ -797,14 +799,16 @@ func layout() {
 	// button above it when there is one; the status text takes whatever
 	// height is left above them.
 	const m, w = paneMargin, paneWidth - 2*paneMargin
-	lowest := sc(statusTop + 24)
+	lowest := sc(statusTop + 24 + 28 + 8)
 	if updateOffered {
 		lowest += sc(32 + 18)
 	}
 	versionY := max(ch-sc(versionLineH+10), lowest)
-	statusEnd := versionY - sc(8)
+	checkY := versionY - sc(28+8)
+	pMoveWindow.Call(hCheck, uintptr(sc(m)), uintptr(checkY), uintptr(sc(w)), uintptr(sc(28)), 1)
+	statusEnd := checkY - sc(8)
 	if updateOffered {
-		statusEnd = versionY - sc(32+10)
+		statusEnd = checkY - sc(32+8)
 		pMoveWindow.Call(hUpdate, uintptr(sc(m)), uintptr(statusEnd), uintptr(sc(w)), uintptr(sc(32)), 1)
 		statusEnd -= sc(8)
 	}
@@ -1584,6 +1588,8 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			applySettings()
 		case id == idUpdate && code == 0:
 			startUpdate()
+		case id == idCheck && code == 0:
+			checkForUpdates()
 		case id == idMonitor && code == 1: // CBN_SELCHANGE
 			displayPicked()
 		case id == idToggle && code == 0:

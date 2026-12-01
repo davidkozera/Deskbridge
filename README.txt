@@ -267,6 +267,13 @@ UPDATING
     so a tampered or unofficial setup program is refused on both PCs.
   - A server that was started by hand (not installed) cannot update
     itself; run setup on that PC instead.
+  - "Check for updates", at the bottom of the left pane, looks straight
+    away instead of waiting for the next check (the client looks by
+    itself when it starts and every six hours). It looks up the newest
+    version on the release channel you follow, asks every saved PC that
+    has a remembered password which version it runs, and lists this PC
+    and each of them in the pane: up to date, can be updated, or not
+    answering. Whatever can be updated is then on the Update button.
   - What an update did is recorded in update.log in
     C:\Program Files\Deskbridge.
 
