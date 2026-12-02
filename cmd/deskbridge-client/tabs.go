@@ -782,6 +782,12 @@ var (
 	barPinned bool // it stays on show in full screen
 	barOffset int  // how far it has been moved along from the middle, in pixels
 
+	// A tab held by the mouse button: once the pointer has moved a little
+	// it is being dragged, and changes places with the tabs it passes.
+	heldTab     *tab
+	heldX       int
+	tabDragging bool
+
 	barDrag               bool // it is being moved along
 	barDragFrom, barDragX int  // barOffset and the pointer when that began
 
@@ -866,6 +872,43 @@ func stripHover(x int) {
 		hotTab, hotClose, hotIcon = tabAt, closeAt, icon
 		pInvalidateRect.Call(hTabs, 0, 0)
 	}
+}
+
+// dragTab runs as the pointer moves with a tab held: the tab goes to
+// whichever place along the strip the pointer is over, and the tabs in
+// between shuffle along.
+func dragTab(x int) {
+	if !tabDragging {
+		if d := x - heldX; d > -sc(6) && d < sc(6) {
+			return // not yet more than an unsteady click
+		}
+		tabDragging = true
+	}
+	from := -1
+	for i, tb := range tabs {
+		if tb == heldTab {
+			from = i
+		}
+	}
+	if from < 0 { // closed while held (its connection was replaced, say)
+		heldTab, tabDragging = nil, false
+		pReleaseCapture.Call()
+		return
+	}
+	g := stripGeometry()
+	to := min(max((x-g.tabsX)/g.tabW, 0), len(tabs)-1)
+	if x < g.tabsX {
+		to = 0
+	}
+	if to == from {
+		return
+	}
+	tb := tabs[from]
+	copy(tabs[from:], tabs[from+1:])
+	copy(tabs[to+1:], tabs[to:len(tabs)-1])
+	tabs[to] = tb
+	hotTab, hotClose = to, false
+	pInvalidateRect.Call(hTabs, 0, 0)
 }
 
 // barSpan is where the full-screen toolbar goes along a screen cw pixels
@@ -1040,7 +1083,13 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 		return 1
 	case wmSize:
 		placeTips()
+	case 0x0215: // WM_CAPTURECHANGED: something else took the mouse
+		heldTab, tabDragging = nil, false
 	case wmMouseMove:
+		if heldTab != nil {
+			dragTab(x)
+			return 0
+		}
 		if barDrag {
 			var pt [2]int32
 			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -1064,6 +1113,19 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 		tracking = false
 		stripHover(-1)
 	case wmLButtonUp:
+		if heldTab != nil {
+			moved := tabDragging
+			heldTab, tabDragging = nil, false
+			pReleaseCapture.Call()
+			if moved {
+				saveSettings() // the order is what opens next time
+			}
+			stripHover(x)
+			if cur.Load() != nil {
+				pSetFocus.Call(hView)
+			}
+			return 0
+		}
 		if barDrag {
 			barDrag = false
 			pReleaseCapture.Call()
@@ -1111,9 +1173,10 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 					closeTab(tb)
 				} else {
 					activate(tb, true)
-					if cur.Load() != nil {
-						pSetFocus.Call(hView)
-					}
+					// Held, it can be dragged along the strip to a new
+					// place; let go without moving, this was a click.
+					heldTab, heldX, tabDragging = tb, x, false
+					pSetCapture.Call(h)
 				}
 			}
 		}

@@ -337,6 +337,8 @@ USING THE CLIENT
     Drag it by the dots at its left-hand end to move it along the top
     edge, out of the way of what is under it; click the pin at its
     right-hand end to keep it on show. Both are remembered.
+  - Drag a tab along the strip to put the tabs in the order you like.
+    The order is kept, and is the order they reopen in next time.
   - Right-click a tab to give its connection a colour and an icon, so
     it is easy to pick out: the colour tints the tab and the icon sits
     before the name. Both are kept with the saved connection, and show
