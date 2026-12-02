@@ -141,6 +141,12 @@ func exportConnections() {
 			row.HasSettings, row.FPS, row.Quality = true, o.fps, o.quality
 			row.Sound, row.AllowSleep, row.CopyPaste, row.Video, row.FastCapture = o.audio, o.sleep, o.clip, o.video, o.fast
 		}
+		if c.colour > 0 && c.colour < len(tabColours) {
+			row.Colour = tabColours[c.colour].name
+		}
+		if c.icon > 0 && c.icon < len(tabIcons) {
+			row.Icon = tabIcons[c.icon].name
+		}
 		if pw := dpapi(pCryptUnprotectData, c.password); pw != nil {
 			row.Password = string(pw)
 			withPassword++
@@ -192,9 +198,26 @@ func importConnections() {
 			c.opts = options{fps: row.FPS, quality: row.Quality, audio: row.Sound, sleep: row.AllowSleep,
 				clip: row.CopyPaste, video: row.Video, fast: row.FastCapture}
 		}
+		// The colour and icon, by name. A name this version does not know
+		// (a hand-made file, or one from a newer version) is none.
+		for n, known := range tabColours {
+			if n > 0 && strings.EqualFold(known.name, row.Colour) {
+				c.colour = n
+			}
+		}
+		for n, known := range tabIcons {
+			if n > 0 && strings.EqualFold(known.name, row.Icon) {
+				c.icon = n
+			}
+		}
 		if i := findComputer(c.name); i >= 0 {
 			if strings.EqualFold(computers[i].host, c.host) {
 				c.modes = computers[i].modes // still the same PC's display
+			}
+			// A file that says nothing about them (one from before they
+			// existed) leaves the ones already chosen.
+			if row.Colour == "" && row.Icon == "" {
+				c.colour, c.icon = computers[i].colour, computers[i].icon
 			}
 			computers[i] = c
 			replaced++
@@ -209,6 +232,8 @@ func importConnections() {
 	if i := currentProfile(); i >= 0 {
 		loadProfile(i) // the connection in the boxes may have been replaced
 	}
+	pInvalidateRect.Call(hTabs, 0, 0) // colours and icons may have come with them
+	pInvalidateRect.Call(hView, 0, 0)
 	saveSettings()
 	checkServers()
 	s := fmt.Sprintf("Imported %d %s: %d new, %d replacing saved ones of the same name.", added+replaced, plural(added+replaced, "connection"), added, replaced)

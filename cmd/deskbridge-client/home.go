@@ -312,6 +312,12 @@ func homeMouse(message, wParam, lParam uintptr) bool {
 		if at := cardAt(x, y); at >= 0 {
 			connectSaved(at)
 		}
+	case wmRButtonUp:
+		if at := cardAt(x, y); at >= 0 {
+			var pt [2]int32
+			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			styleMenu(computers[at].name, nil, pt[0], pt[1])
+		}
 	case wmMouseWheel:
 		var rc rect
 		pGetClientRect.Call(hView, uintptr(unsafe.Pointer(&rc)))
@@ -415,10 +421,25 @@ func paintHome(screen uintptr, cw, ch int) {
 		} else {
 			glyph(hdc, hFontIconLarge, iconScreen, pl, pt, pr, pb, look.faint)
 		}
-		// Its name, where it is, and how it is.
+		// Its name, where it is, and how it is; with its colour and icon,
+		// if it has been given them.
 		ty := t + sc(cardPictureH) + sc(6)
+		colourIndex, iconIndex := styleOf(c.name, nil)
+		tint, tinted := shade(colourIndex)
+		if tinted {
+			fillRect(hdc, pl, pb+sc(3), pr, pb+sc(6), tint)
+		}
+		nameL := l + sc(12)
+		if g := tabIcons[iconIndex].glyph; g != "" {
+			iconInk := look.text
+			if tinted {
+				iconInk = tint
+			}
+			glyph(hdc, hFontIcon, g, nameL-sc(2), ty, nameL+sc(18), ty+sc(22), iconInk)
+			nameL += sc(24)
+		}
 		pSelectObject.Call(hdc, hFontBold)
-		drawText(hdc, c.name, l+sc(12), ty, r-sc(12), ty+sc(22), look.text, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
+		drawText(hdc, c.name, nameL, ty, r-sc(12), ty+sc(22), look.text, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 		pSelectObject.Call(hdc, hFont)
 		state, dot := cardState(c)
 		where := c.host

@@ -43,6 +43,7 @@ type computer struct {
 	opts             options      // its frame rate, quality and tick boxes
 	hasOpts          bool         // false for one saved before each connection kept its own
 	relayID          string       // what it goes by at the relay, once it has said (see internet.go)
+	colour, icon     int          // its tab's colour and icon, 0 for none (see style.go)
 }
 
 // target is everything needed to connect.
@@ -226,6 +227,9 @@ func storeEntry(t target, remember bool, tb *tab) int {
 	if remember {
 		c.password = dpapi(pCryptProtectData, []byte(t.password))
 	}
+	if i < 0 && tb != nil {
+		c.colour, c.icon = tb.colour, tb.icon // chosen on its tab before it was saved
+	}
 	switch {
 	case tb != nil:
 		c.res, c.display = tb.wantedRes, tb.wantedDisplay
@@ -339,7 +343,8 @@ func computerLines() []string {
 			opts = c.opts.String()
 		}
 		lines = append(lines, "connection="+strings.Join([]string{c.name, c.host, c.port, hex.EncodeToString(c.password),
-			c.res.String(), strconv.Itoa(c.display), strings.Join(modes, ","), opts, c.relayID}, "|"))
+			c.res.String(), strconv.Itoa(c.display), strings.Join(modes, ","), opts, c.relayID,
+			strconv.Itoa(c.colour), strconv.Itoa(c.icon)}, "|"))
 	}
 	return lines
 }
@@ -375,6 +380,14 @@ func parseConnection(v string) {
 	}
 	if len(parts) > 8 && relay.ValidID(parts[8]) {
 		c.relayID = parts[8]
+	}
+	if len(parts) > 10 {
+		if n, err := strconv.Atoi(parts[9]); err == nil && n > 0 && n < len(tabColours) {
+			c.colour = n
+		}
+		if n, err := strconv.Atoi(parts[10]); err == nil && n > 0 && n < len(tabIcons) {
+			c.icon = n
+		}
 	}
 	computers = append(computers, c)
 }

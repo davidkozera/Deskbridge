@@ -1833,7 +1833,7 @@ func viewProc(h, message, wParam, lParam uintptr) uintptr {
 		return 0
 	}
 	switch message {
-	case wmMouseMove, wmLButtonDown, wmMouseWheel:
+	case wmMouseMove, wmLButtonDown, wmRButtonUp, wmMouseWheel:
 		if homeMouse(message, wParam, lParam) {
 			return 0
 		}

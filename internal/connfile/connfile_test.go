@@ -15,7 +15,7 @@ func TestRoundTrip(t *testing.T) {
 		{Name: "Café", Host: "cafe.local", Port: "47600", Display: DisplayNotSet},
 	}
 	data := Encode(in)
-	if !strings.HasPrefix(string(data), "\xEF\xBB\xBFName,Computer,Port,Password,Resolution,Display,Frames per second,Quality,Sound,Allow sleep,Copy and paste,Video for motion,Fast capture\r\n") {
+	if !strings.HasPrefix(string(data), "\xEF\xBB\xBFName,Computer,Port,Password,Resolution,Display,Frames per second,Quality,Sound,Allow sleep,Copy and paste,Video for motion,Fast capture,Colour,Icon\r\n") {
 		t.Fatalf("unexpected start: %q", data[:140])
 	}
 	out, skipped, err := Decode(data)
@@ -58,5 +58,27 @@ func TestDecodeByHand(t *testing.T) {
 	}
 	if out, skipped, _ := Decode([]byte(many.String())); len(out) != MaxConnections || skipped != 5 {
 		t.Fatalf("limit: %d read, %d skipped", len(out), skipped)
+	}
+}
+
+func TestColourAndIcon(t *testing.T) {
+	in := []Connection{
+		{Name: "A", Host: "a", Port: "7890", Display: DisplayNotSet, Colour: "Blue", Icon: "Laptop"},
+		{Name: "B", Host: "b", Port: "7890", Display: DisplayNotSet, HasSettings: true, FPS: 30, Quality: 85, Sound: true, Icon: "Game"},
+		{Name: "C", Host: "c", Port: "7890", Display: DisplayNotSet},
+	}
+	out, skipped, err := Decode(Encode(in))
+	if err != nil || skipped != 0 || len(out) != len(in) {
+		t.Fatal(err, skipped, out)
+	}
+	for i := range in {
+		if out[i] != in[i] {
+			t.Errorf("row %d: got %+v, want %+v", i, out[i], in[i])
+		}
+	}
+	// A file from before the columns existed reads as none.
+	old, _, err := Decode([]byte("Name,Computer\r\nX,x\r\n"))
+	if err != nil || len(old) != 1 || old[0].Colour != "" || old[0].Icon != "" {
+		t.Fatal(err, old)
 	}
 }

@@ -60,6 +60,7 @@ type tab struct {
 	viewNote          string // shown in place of the remote screen while there is none
 	status            string // this tab's text for the pane
 	watching          bool   // another PC was in control when we last heard
+	colour, icon      int    // chosen on the tab, for a connection that is not saved (see style.go)
 
 	opts options // its frame rate, quality and tick boxes
 
@@ -1117,6 +1118,14 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 			}
 		}
 		return 0
+	case wmRButtonUp:
+		g := stripGeometry()
+		if i, _ := g.tabAt(x); i >= 0 && g.iconAt(x) == iconNone {
+			var pt [2]int32
+			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			styleMenu(tabs[i].target.name, tabs[i], pt[0], pt[1])
+		}
+		return 0
 	case wmMButtonUp:
 		g := stripGeometry()
 		if i, _ := g.tabAt(x); i >= 0 && g.iconAt(x) == iconNone {
@@ -1196,15 +1205,31 @@ func paintTabs(h uintptr) {
 			label, ink, dot = label+"  (connecting...)", look.muted, look.busy
 		}
 		front, hot := tb == active, i == hotTab
+		// Its colour, if it has been given one, tints the tab: strongly
+		// in front, faintly behind.
+		colourIndex, iconIndex := styleOf(tb.target.name, tb)
+		tint, tinted := shade(colourIndex)
+		face := look.surface
+		if tinted {
+			face = mix(look.surface, tint, 30)
+		}
 		switch {
 		case front && fullscreen:
-			roundRect(hdc, x, top, right-sc(2), bottom, sc(6), look.surface, look.surface)
+			roundRect(hdc, x, top, right-sc(2), bottom, sc(6), face, face)
 		case front:
 			// Rounded at the top, square where it meets the band.
-			roundRect(hdc, x, top, right-sc(2), bottom+sc(8), sc(7), look.surface, look.surface)
-			fillRect(hdc, x, bottom, right-sc(2), height, look.surface)
+			roundRect(hdc, x, top, right-sc(2), bottom+sc(8), sc(7), face, face)
+			fillRect(hdc, x, bottom, right-sc(2), height, face)
 		case hot:
-			roundRect(hdc, x, top, right-sc(2), bottom-band, sc(6), look.hover, look.hover)
+			back := look.hover
+			if tinted {
+				back = mix(look.hover, tint, 22)
+			}
+			roundRect(hdc, x, top, right-sc(2), bottom-band, sc(6), back, back)
+		case tinted:
+			back := mix(look.strip, tint, 16)
+			roundRect(hdc, x, top, right-sc(2), bottom-band, sc(6), back, back)
+			ink = look.muted
 		default:
 			ink = look.muted
 			// A hairline between neighbours, unless one of them is lit.
@@ -1229,7 +1254,20 @@ func paintTabs(h uintptr) {
 			}
 			glyph(hdc, hFontIconSmall, iconClose, closeL, mid-sc(9), closeL+sc(18), mid+sc(9), xInk)
 		}
-		drawText(hdc, label, x+sc(27), mid-sc(12), textR, mid+sc(12), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
+		if tinted {
+			// And a line of the colour itself along the top of the tab.
+			fillRect(hdc, x+sc(7), top, right-sc(9), top+sc(2), tint)
+		}
+		textL := x + sc(27)
+		if g := tabIcons[iconIndex].glyph; g != "" && w >= sc(110) {
+			iconInk := ink
+			if tinted {
+				iconInk = tint
+			}
+			glyph(hdc, hFontIcon, g, textL-sc(2), mid-sc(11), textL+sc(18), mid+sc(11), iconInk)
+			textL += sc(22)
+		}
+		drawText(hdc, label, textL, mid-sc(12), textR, mid+sc(12), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 	}
 	// The icons at the right-hand end (over any tabs that did not fit):
 	// the signal bars, which open the connection card; Send, which opens

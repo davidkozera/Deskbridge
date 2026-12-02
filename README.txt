@@ -337,6 +337,11 @@ USING THE CLIENT
     Drag it by the dots at its left-hand end to move it along the top
     edge, out of the way of what is under it; click the pin at its
     right-hand end to keep it on show. Both are remembered.
+  - Right-click a tab to give its connection a colour and an icon, so
+    it is easy to pick out: the colour tints the tab and the icon sits
+    before the name. Both are kept with the saved connection, and show
+    on its card under "Your PCs" too (right-click a card to choose them
+    there). Choose "None" to take one off.
   - Click a tab's x, or middle-click the tab, to close that connection.
     The pane's Disconnect button closes the tab in front.
   - The tab in front is the one you see and control. It alone gets the
@@ -442,7 +447,9 @@ USING THE CLIENT
                                settings: Frames per second, Quality,
                                and yes or no for Sound, Allow sleep,
                                Copy and paste, Video for motion and
-                               Fast capture.
+                               Fast capture; and last the tab's Colour
+                               and Icon, by name (such as Blue and
+                               Laptop; empty for none).
   Remote display               Which of the remote PC's displays to
                                show, or all of them side by side. Each
                                connection remembers its own. The list follows
