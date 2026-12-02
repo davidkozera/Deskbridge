@@ -32,6 +32,7 @@ const (
 	MsgControl      = 14 // u8 (1: this client is in control of the mouse and keyboard; 0: it is not), then the name of the PC that is
 	MsgLinkInfo     = 45 // u32 kbit/s the link carries (0: no limit seen), u16 round trip in ms (see internal/pace)
 	MsgRelayInfo    = 15 // "id\naddress": this server's ID at its relay and the relay's address, or "\n" if it uses none (see internal/relay)
+	MsgWakeInfo     = 46 // six bytes for each of the server's network adapters in use: the hardware addresses to wake it by (see internal/wake); none from a server that cannot be woken
 	MsgModes        = 12 // current w u16, h u16, count u8, then that many (w u16, h u16): resolutions the shown display supports
 )
 
@@ -51,6 +52,7 @@ const (
 	MsgAction        = 27 // u8: one of the Action values
 	MsgTakeControl   = 43 // this client wants the mouse and keyboard (clicking or typing takes them too)
 	MsgRelaySet      = 44 // "address\nkey": use this relay to be reachable across the internet; empty to stop
+	MsgWake          = 47 // six bytes for each hardware address: broadcast a wake-up for them on the server's own network
 	MsgPing          = 28 // "are you there?", sent every couple of seconds
 	MsgSetResolution = 29 // w u16, h u16: change the shown display's resolution; 0,0 puts it back
 )

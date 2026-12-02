@@ -33,6 +33,8 @@ import (
 	"time"
 	"unsafe"
 
+	"strings"
+
 	"deskbridge/internal/proto"
 	"deskbridge/internal/update"
 )
@@ -43,7 +45,10 @@ const (
 	wmUpdateDone   = wmApp + 13 // main: the update run ended without restarting
 	wmRunSetup     = wmApp + 14 // main: start setup to update this PC
 
+	wmUpdateLooked = wmApp + 26 // main: the lookup the person asked for is over
+
 	idUpdate = 111
+	idCheck  = 120
 )
 
 var (
@@ -56,6 +61,10 @@ var (
 
 	// Touched only on the UI thread.
 	hUpdate       uintptr
+	hCheck        uintptr // "Check for updates"
+	asking        int     // a check the person asked for: 1 looking the newest version up, 2 asking the PCs
+	lookupError   atomic.Pointer[string]
+	checkAsked    = make(chan struct{}, 1)
 	updateOffered bool // something can be moved: the button shows
 	updateNewer   bool // and at least one of those moves is to a newer version
 	updating      bool
@@ -79,14 +88,27 @@ func watchForUpdates() {
 	if _, ok := update.Parse(proto.Version); !ok {
 		return // a development build
 	}
-	asked := false // this check follows a change of channel, so say how it went
+	asked := false  // this check follows a change of channel, so say how it went
+	manual := false // or a click on "Check for updates", which reports for itself
 	for {
 		channel := releaseChannel.Load()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		rel, err := update.Latest(ctx, int(channel))
 		cancel()
 		name := update.ChannelName(int(channel))
+		if manual {
+			var failed *string
+			if err != nil {
+				s := err.Error()
+				failed = &s
+			} else {
+				latestRelease.Store(&foundRelease{rel, channel})
+			}
+			lookupError.Store(failed)
+			pPostMessage.Call(hMain, wmUpdateLooked, 0, 0)
+		}
 		switch {
+		case manual:
 		case err == nil:
 			latestRelease.Store(&foundRelease{rel, channel})
 			if asked {
@@ -96,12 +118,16 @@ func watchForUpdates() {
 		case asked:
 			updateProgress("Following " + name + " releases, but the newest version could not be looked up: " + err.Error() + ".")
 		}
-		pPostMessage.Call(hMain, wmCheckServers, 0, 0)
+		if !manual {
+			pPostMessage.Call(hMain, wmCheckServers, 0, 0)
+		}
 		select {
 		case <-checkNow: // the channel was changed
-			asked = true
+			asked, manual = true, false
+		case <-checkAsked:
+			asked, manual = false, true
 		case <-time.After(6 * time.Hour):
-			asked = false
+			asked, manual = false, false
 		}
 	}
 }
@@ -227,6 +253,116 @@ func refreshUpdate() {
 func updateProgress(s string) {
 	updateText.Store(&s)
 	pPostMessage.Call(hMain, wmUpdateStatus, 0, 0)
+}
+
+// checkForUpdates runs when "Check for updates" is clicked: it looks up the
+// newest version on the channel being followed, asks every saved PC which
+// version it runs, and says in the pane how this PC and each of them
+// stand. Anything behind is then on the Update button as usual.
+func checkForUpdates() {
+	switch {
+	case asking != 0:
+		return
+	case updating:
+		setStatus("An update is under way. Check again when it has finished.")
+		return
+	}
+	if _, ok := update.Parse(proto.Version); !ok {
+		setStatus("This is a development build (" + proto.Version + "), which does not look for updates.")
+		return
+	}
+	asking = 1
+	setText(hCheck, "Checking...")
+	pEnableWindow.Call(hCheck, 0)
+	setStatus("Checking for updates...")
+	select {
+	case checkAsked <- struct{}{}:
+	default:
+	}
+}
+
+// checkReport ends a check the person asked for by saying what it found.
+func checkReport() {
+	asking = 0
+	setText(hCheck, "Check for updates")
+	pEnableWindow.Call(hCheck, 1)
+
+	channel := update.ChannelName(int(releaseChannel.Load()))
+	target, client, live, rest := updatePlan()
+	var lines []string
+	if failed := lookupError.Load(); failed != nil {
+		lines = append(lines, "The newest "+channel+" version could not be looked up: "+*failed+".")
+	} else if r := latestRelease.Load(); r != nil {
+		lines = append(lines, "Newest "+channel+" version: "+r.rel.Version+".")
+	}
+	verdict := func(behind bool) string {
+		if behind {
+			return ": can be updated"
+		}
+		return ": up to date"
+	}
+	lines = append(lines, "This PC, "+proto.Version+verdict(client))
+	count := 0
+	if client {
+		count++
+	}
+	// The connected PCs, then the saved ones that are not connected.
+	connected := map[string]bool{}
+	for _, tb := range tabs {
+		if tb.l == nil {
+			continue
+		}
+		connected[savedServer{host: tb.target.host, port: tb.target.port}.key()] = true
+		v := tb.l.version.Load()
+		if v == nil {
+			lines = append(lines, tb.target.name+": did not say its version")
+			continue
+		}
+		behind := false
+		for _, s := range live {
+			behind = behind || s.l == tb.l
+		}
+		if behind {
+			count++
+		}
+		lines = append(lines, tb.target.name+", "+*v+verdict(behind))
+	}
+	if list := savedServers.Load(); list != nil {
+		for _, o := range *list {
+			if connected[o.key()] {
+				continue
+			}
+			behind := false
+			for _, b := range rest {
+				behind = behind || b.key() == o.key()
+			}
+			if behind {
+				count++
+			}
+			switch o.state {
+			case serverAnswered:
+				version := o.version
+				if version == "" {
+					version = "version not reported"
+				}
+				lines = append(lines, o.name+", "+version+verdict(behind))
+			case serverOld:
+				lines = append(lines, o.name+", older than 1.5.0"+verdict(behind))
+			case serverBadPassword:
+				lines = append(lines, o.name+": saved password not accepted")
+			default:
+				lines = append(lines, o.name+": not answering")
+			}
+		}
+	}
+	switch {
+	case count > 0 && target != "":
+		lines = append(lines, "", "Click the button above to update to "+target+".")
+	case lookupError.Load() == nil:
+		lines = append(lines, "", "Nothing needs updating.")
+	}
+	openPane()
+	setStatus(strings.Join(lines, "\r\n"))
 }
 
 // startUpdate runs when the button is clicked.
@@ -391,8 +527,25 @@ func pushUpdate(l *link, pk *packages) string {
 // whether the message was one of them.
 func updateMessage(message, wParam uintptr) bool {
 	switch message {
-	case wmUpdateInfo:
+	case wmUpdateLooked:
+		if asking != 1 {
+			break
+		}
+		// Now the PCs: the saved ones are asked afresh (the connected
+		// ones have said already).
 		refreshUpdate()
+		checkServers()
+		if asking = 2; !checking.Load() {
+			checkReport()
+		}
+	case wmUpdateInfo:
+		if asking == 2 && !checking.Load() {
+			checkReport()
+		}
+		refreshUpdate()
+		if homeShown() { // the cards say which PCs answered
+			pInvalidateRect.Call(hView, 0, 0)
+		}
 	case wmCheckServers:
 		checkServers()
 	case wmUpdateStatus:

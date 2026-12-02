@@ -97,10 +97,15 @@ func filesDropped(sx, sy int, files []string) {
 	}
 	id := uint32(0)
 	if clip != nil {
+		transferDropped(l.name, len(files)) // the card in the corner shows them on their way
 		id = clip.OfferFiles(files)
 	}
 	if id == 0 {
-		setStatus("The files were not sent: dropping files uses copy and paste. Tick \"Share copy and paste\" and try again.")
+		xfer.Lock()
+		xfer.state = xferNone
+		xfer.Unlock()
+		transferChanged()
+		setStatus("The files were not sent: dropping files uses copy and paste. Switch on \"Share copy and paste\" and try again.")
 		openPane()
 		return
 	}

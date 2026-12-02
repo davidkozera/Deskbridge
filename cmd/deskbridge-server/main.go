@@ -26,6 +26,7 @@ import (
 	"deskbridge/internal/guard"
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
+	"deskbridge/internal/wake"
 	"deskbridge/internal/winclip"
 )
 
@@ -186,6 +187,7 @@ func main() {
 	startClipboard()
 	startRelay(func(nc net.Conn) { serve(nc, cfg, key) })
 	if workerMode {
+		go armWake()
 		log.Printf("worker %s listening on port %s", proto.Version, *flagPort)
 		for {
 			nc, err := ln.Accept()
@@ -317,6 +319,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	addSession(s)
 	log.Printf("%s: connected", remote)
 	s.c.Send(proto.MsgRelayInfo, true, relayInfo())
+	s.c.Send(proto.MsgWakeInfo, true, wake.Encode(wake.LocalAddresses()))
 
 	go videoLoop(s)
 	if !*flagNoAudio {
@@ -596,6 +599,8 @@ func inputLoop(s *session, peer clipPeer) {
 			}
 		case proto.MsgTakeControl:
 			takeControl(s)
+		case proto.MsgWake:
+			wakeFor(s, p)
 		case proto.MsgRelaySet:
 			// From a client that has given this PC's password, so it may
 			// decide how this PC can be reached.

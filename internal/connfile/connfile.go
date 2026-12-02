@@ -34,10 +34,15 @@ type Connection struct {
 	HasSettings                                      bool
 	FPS, Quality                                     int
 	Sound, AllowSleep, CopyPaste, Video, FastCapture bool
+
+	// The colour and icon of the connection's tab, by name ("Blue",
+	// "Laptop"); empty for none.
+	Colour, Icon string
 }
 
 var header = []string{"Name", "Computer", "Port", "Password", "Resolution", "Display",
-	"Frames per second", "Quality", "Sound", "Allow sleep", "Copy and paste", "Video for motion", "Fast capture"}
+	"Frames per second", "Quality", "Sound", "Allow sleep", "Copy and paste", "Video for motion", "Fast capture",
+	"Colour", "Icon"}
 
 func yesNo(v bool) string {
 	if v {
@@ -79,6 +84,12 @@ func Encode(list []Connection) []byte {
 			row = append(row, strconv.Itoa(c.FPS), strconv.Itoa(c.Quality), yesNo(c.Sound), yesNo(c.AllowSleep),
 				yesNo(c.CopyPaste), yesNo(c.Video), yesNo(c.FastCapture))
 		}
+		if c.Colour != "" || c.Icon != "" {
+			for len(row) < 13 { // a row without settings: leave those columns empty
+				row = append(row, "")
+			}
+			row = append(row, c.Colour, c.Icon)
+		}
 		w.Write(row)
 	}
 	w.Flush()
@@ -98,7 +109,8 @@ func clean(s string) string {
 // Decode reads a file written by Encode, or one made by hand with the same
 // columns. Rows without a computer are left out; skipped says how many.
 // The header row is optional, and columns after the second may be missing
-// (files from before version 1.7.0 have no settings columns).
+// (files from before version 1.7.0 have no settings columns, and ones from
+// before 1.14.0 no colour or icon).
 func Decode(data []byte) (list []Connection, skipped int, err error) {
 	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	r := csv.NewReader(bytes.NewReader(data))
@@ -163,6 +175,12 @@ func Decode(data []byte) (list []Connection, skipped int, err error) {
 			c.HasSettings, c.FPS, c.Quality = true, fps, quality
 			c.Sound, c.AllowSleep, c.CopyPaste = isYes(field(8)), isYes(field(9)), isYes(field(10))
 			c.Video, c.FastCapture = isYes(field(11)), isYes(field(12))
+		}
+		if s := clean(field(13)); len(s) <= 32 {
+			c.Colour = s
+		}
+		if s := clean(field(14)); len(s) <= 32 {
+			c.Icon = s
 		}
 		if len(list) >= MaxConnections {
 			skipped++

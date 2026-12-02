@@ -60,6 +60,7 @@ type tab struct {
 	viewNote          string // shown in place of the remote screen while there is none
 	status            string // this tab's text for the pane
 	watching          bool   // another PC was in control when we last heard
+	colour, icon      int    // chosen on the tab, for a connection that is not saved (see style.go)
 
 	opts options // its frame rate, quality and tick boxes
 
@@ -174,6 +175,7 @@ func activate(tb *tab, byPerson bool) {
 	if tb == active {
 		return
 	}
+	qualityShown, barsLevel = false, -1
 	old := active
 	releaseKeys() // nothing may stay held down on the connection being left
 	clear(pressed)
@@ -311,6 +313,7 @@ func closeTab(tb *tab) {
 		cur.Store(nil)
 	}
 	if l := tb.l; l != nil {
+		keepThumb(l, tb.target.name) // for its card on the home screen
 		tb.l = nil
 		l.close() // its receiver's report will find no tab and be ignored
 	}
@@ -335,6 +338,9 @@ func closeTab(tb *tab) {
 		activate(nil, false)
 		setStatus("Disconnected.")
 		openPane() // so Connect is within reach
+		homeHot, homeScroll = -1, 0
+		homeRefresh()
+		transferChanged()
 		return
 	}
 	next := tabs[min(index, len(tabs)-1)]
@@ -373,6 +379,9 @@ func startConnect() {
 	if t.host == "" || t.password == "" {
 		setStatus("Enter the computer's name or IP address and the password first.")
 		return
+	}
+	if tb := tabFor(t); tb == nil || tb.l == nil {
+		wakeOnConnect(t.name) // in case it is asleep
 	}
 	if tb := tabFor(t); tb != nil {
 		if !tb.stopped() {
@@ -648,6 +657,7 @@ func onDisconnected(id uintptr) {
 		return
 	}
 	l := tb.l
+	keepThumb(l, tb.target.name) // for its card on the home screen
 	tb.l = nil
 	l.close()
 	wasFullscreen := false
@@ -733,46 +743,131 @@ func reconnectTimer(timer uintptr) {
 // ---------- the strip of tabs ----------
 //
 // Along the top of the remote screen: a tab for each connection, then two
-// icons: "Send to remote PC", which opens a menu, and "Full screen". In full screen the strip is put away, and comes back as a
-// toolbar, centred at the top, when the pointer rests at the top edge of
-// the screen above it; it goes again once the pointer has left it.
+// icons: signal bars, which open a card about the connection; "Send to
+// remote PC", which opens a menu; and "Full screen".
+//
+// In full screen the strip is put away, and slides down as a toolbar when
+// the pointer rests at the top edge of the screen above it; it slides away
+// again once the pointer has left it. The toolbar has two things more: a
+// handle at its left-hand end to move it along the top edge by, and a pin
+// at its right-hand end that keeps it on show.
 
 const (
 	tabCloseWidth  = 28 // the x at a tab's right-hand end, at 96 dpi
+	stripBarsWidth = 40 // the signal bars
 	stripSendWidth = 54 // the Send icon and its small arrow
 	stripFullWidth = 44 // the Full screen icon
+	stripPinWidth  = 40 // the toolbar's pin
+	stripGripWidth = 18 // the toolbar's handle, for moving it along
 
-	timerBarShow = 5 // the pointer has rested at the top edge: show the toolbar
-	timerBarHide = 6 // while the toolbar is on show: has the pointer left it?
+	timerBarShow  = 5 // the pointer has rested at the top edge: show the toolbar
+	timerBarHide  = 6 // while the toolbar is on show: has the pointer left it?
+	timerBarSlide = 7 // the toolbar is sliding in or out
+)
+
+// What the pointer can be over at the end of the strip.
+const (
+	iconNone = iota
+	iconBars
+	iconSend
+	iconFull
+	iconPin
+	iconGrip
 )
 
 var (
 	// Touched only on the UI thread.
-	barShown  bool // in full screen: the toolbar is on show
+	barShown  bool // in full screen: the toolbar is on show (or sliding in)
 	barArmed  bool // the pointer is at the top edge; the toolbar is about to appear
 	barMenu   bool // its Send menu is open
 	barMisses int  // how many checks in a row found the pointer away from it
+	barSlide  int  // how many pixels of the toolbar are tucked above the top edge
+	barPinned bool // it stays on show in full screen
+	barOffset int  // how far it has been moved along from the middle, in pixels
+
+	// A tab held by the mouse button: once the pointer has moved a little
+	// it is being dragged, and changes places with the tabs it passes.
+	heldTab     *tab
+	heldX       int
+	tabDragging bool
+
+	barDrag               bool // it is being moved along
+	barDragFrom, barDragX int  // barOffset and the pointer when that began
 
 	// What the pointer is over, so that it can light up: a tab (-1 for
-	// none), that tab's x, or one of the two icons.
+	// none), that tab's x, or one of the icons.
 	hotTab   = -1
 	hotClose bool
-	hotIcon  int // 1 Send, 2 Full screen
+	hotIcon  int
 	tracking bool
+
+	stripShape [3]int // the shape last given to the strip's window
 )
+
+// stripParts is where things are along the strip, in pixels.
+type stripParts struct {
+	width, tabW int
+	tabsX       int // where the first tab starts
+	barsX       int // where the signal bars, "Send", "Full screen" and the pin start
+	sendX       int
+	fullX       int
+	pinX        int // the strip's width when there is no pin
+}
+
+func stripGeometry() stripParts {
+	var rc rect
+	pGetClientRect.Call(hTabs, uintptr(unsafe.Pointer(&rc)))
+	g := stripParts{width: int(rc.right), tabW: sc(200), tabsX: sc(6)}
+	g.pinX = g.width
+	if fullscreen {
+		g.tabsX = sc(stripGripWidth)
+		g.pinX = max(g.width-sc(stripPinWidth), 0)
+	}
+	g.fullX = max(g.pinX-sc(stripFullWidth), 0)
+	g.sendX = max(g.fullX-sc(stripSendWidth), 0)
+	g.barsX = max(g.sendX-sc(stripBarsWidth), 0)
+	if n := len(tabs); n > 0 {
+		g.tabW = max(min(sc(200), (g.barsX-g.tabsX)/n), sc(48))
+	}
+	return g
+}
+
+// tabAt says which tab is x pixels along the strip (-1 for none), and
+// whether that is on the tab's x.
+func (g stripParts) tabAt(x int) (i int, onClose bool) {
+	x -= g.tabsX
+	if x < 0 || x/g.tabW >= len(tabs) {
+		return -1, false
+	}
+	i = x / g.tabW
+	return i, x >= (i+1)*g.tabW-sc(tabCloseWidth)
+}
+
+// iconAt says which of the things at the ends of the strip is x pixels
+// along it.
+func (g stripParts) iconAt(x int) int {
+	switch {
+	case x >= g.pinX:
+		return iconPin
+	case x >= g.fullX:
+		return iconFull
+	case x >= g.sendX:
+		return iconSend
+	case x >= g.barsX:
+		return iconBars
+	case fullscreen && x < g.tabsX:
+		return iconGrip
+	}
+	return iconNone
+}
 
 // stripHover works out what the pointer, x along the strip, is over; and
 // has the strip redrawn if that changed. Off the strip is x < 0.
 func stripHover(x int) {
-	tabAt, closeAt, icon := -1, false, 0
+	tabAt, closeAt, icon := -1, false, iconNone
 	if x >= 0 {
 		g := stripGeometry()
-		switch {
-		case x >= g.fullX:
-			icon = 2
-		case x >= g.sendX:
-			icon = 1
-		default:
+		if icon = g.iconAt(x); icon == iconNone {
 			tabAt, closeAt = g.tabAt(x)
 		}
 	}
@@ -782,48 +877,111 @@ func stripHover(x int) {
 	}
 }
 
-// stripParts is where things are along the strip, in pixels.
-type stripParts struct {
-	width, tabW  int
-	sendX, fullX int // where "Send" and "Full screen" start
-}
-
-func stripGeometry() stripParts {
-	var rc rect
-	pGetClientRect.Call(hTabs, uintptr(unsafe.Pointer(&rc)))
-	g := stripParts{width: int(rc.right), tabW: sc(200)}
-	g.fullX = max(g.width-sc(stripFullWidth), 0)
-	g.sendX = max(g.fullX-sc(stripSendWidth), 0)
-	if n := len(tabs); n > 0 {
-		g.tabW = max(min(sc(200), (g.sendX-sc(6))/n), sc(48))
+// dragTab runs as the pointer moves with a tab held: the tab goes to
+// whichever place along the strip the pointer is over, and the tabs in
+// between shuffle along.
+func dragTab(x int) {
+	if !tabDragging {
+		if d := x - heldX; d > -sc(6) && d < sc(6) {
+			return // not yet more than an unsteady click
+		}
+		tabDragging = true
 	}
-	return g
-}
-
-// tabAt says which tab is x pixels along the strip (-1 for none), and
-// whether that is on the tab's x.
-func (g stripParts) tabAt(x int) (i int, onClose bool) {
-	x -= sc(6) // the first tab starts a little way in
-	if x < 0 || x/g.tabW >= len(tabs) {
-		return -1, false
+	from := -1
+	for i, tb := range tabs {
+		if tb == heldTab {
+			from = i
+		}
 	}
-	i = x / g.tabW
-	return i, x >= (i+1)*g.tabW-sc(tabCloseWidth)
+	if from < 0 { // closed while held (its connection was replaced, say)
+		heldTab, tabDragging = nil, false
+		pReleaseCapture.Call()
+		return
+	}
+	g := stripGeometry()
+	to := min(max((x-g.tabsX)/g.tabW, 0), len(tabs)-1)
+	if x < g.tabsX {
+		to = 0
+	}
+	if to == from {
+		return
+	}
+	tb := tabs[from]
+	copy(tabs[from:], tabs[from+1:])
+	copy(tabs[to+1:], tabs[to:len(tabs)-1])
+	tabs[to] = tb
+	hotTab, hotClose = to, false
+	pInvalidateRect.Call(hTabs, 0, 0)
 }
 
 // barSpan is where the full-screen toolbar goes along a screen cw pixels
-// wide: only as wide as it needs to be, and centred, so that the corners
-// of the remote screen stay reachable.
+// wide: only as wide as it needs to be, so that the corners of the remote
+// screen stay reachable; in the middle unless it has been moved along.
 func barSpan(cw int) (x, w int) {
-	w = min(max(len(tabs)*sc(160)+sc(stripSendWidth+stripFullWidth+6), sc(420)), cw*8/10)
-	return (cw - w) / 2, w
+	ends := stripGripWidth + stripBarsWidth + stripSendWidth + stripFullWidth + stripPinWidth
+	w = min(max(len(tabs)*sc(160)+sc(ends), sc(460)), cw*8/10)
+	return min(max((cw-w)/2+barOffset, 0), max(cw-w, 0)), w
 }
 
-// showBar shows or hides the full-screen toolbar.
+// shapeStrip gives the strip's window its shape: square as a strip of
+// tabs; as the full-screen toolbar, rounded at the bottom corners.
+func shapeStrip(w, h int) {
+	shape := [3]int{w, h, 0}
+	if fullscreen {
+		shape[2] = 1
+	}
+	if shape == stripShape {
+		return
+	}
+	stripShape = shape
+	rgn := uintptr(0)
+	if fullscreen {
+		r := sc(12)
+		rgn, _, _ = pCreateRoundRectRgn.Call(0, uintptr(-r), uintptr(w+1), uintptr(h+1), uintptr(2*r), uintptr(2*r))
+	}
+	pSetWindowRgn.Call(hTabs, rgn, 1) // the window keeps the shape; it is not ours to delete
+}
+
+// placeBar puts the full-screen toolbar where it belongs: along the top
+// edge at its place, with barSlide of its height tucked above the edge.
+func placeBar() {
+	if !fullscreen || len(tabs) == 0 {
+		return
+	}
+	var rc rect
+	pGetClientRect.Call(hMain, uintptr(unsafe.Pointer(&rc)))
+	bx, bw := barSpan(int(rc.right))
+	shapeStrip(bw, sc(tabsHeight))
+	pMoveWindow.Call(hTabs, uintptr(bx), uintptr(-barSlide), uintptr(bw), uintptr(sc(tabsHeight)), 1)
+	show := uintptr(0)
+	if barShown || barSlide < sc(tabsHeight) {
+		show = 8 // SW_SHOWNA
+	}
+	pShowWindow.Call(hTabs, show)
+}
+
+// barReset puts the toolbar away at once: full screen is being entered or
+// left.
+func barReset() {
+	pKillTimer.Call(hMain, timerBarShow)
+	pKillTimer.Call(hMain, timerBarHide)
+	pKillTimer.Call(hMain, timerBarSlide)
+	if barDrag {
+		barDrag = false
+		pReleaseCapture.Call()
+	}
+	barShown, barArmed, barMisses = false, false, 0
+	barSlide = sc(tabsHeight)
+	if fullscreen {
+		pShowWindow.Call(hTabs, 0)
+	}
+}
+
+// showBar slides the full-screen toolbar in or out.
 func showBar(on bool) {
 	pKillTimer.Call(hMain, timerBarShow)
 	barArmed = false
-	if barShown == on {
+	if !fullscreen || barShown == on {
 		return
 	}
 	barShown, barMisses = on, 0
@@ -833,12 +991,11 @@ func showBar(on bool) {
 		pSetWindowPos.Call(hTabs, hwndTop, 0, 0, 0, 0, noMove|noSize|noActivate)
 		pInvalidateRect.Call(hTabs, 0, 0)
 		pSetTimer.Call(hMain, timerBarHide, 250, 0)
-		return
+	} else {
+		pKillTimer.Call(hMain, timerBarHide)
+		hideQuality()
 	}
-	pKillTimer.Call(hMain, timerBarHide)
-	if fullscreen {
-		pShowWindow.Call(hTabs, 0)
-	}
+	pSetTimer.Call(hMain, timerBarSlide, 15, 0)
 }
 
 // atTopEdge reports whether the pointer, at (cx, cy) in the view, is on
@@ -870,11 +1027,12 @@ func barPointer(cx, cy int) {
 	}
 }
 
-// barTimer handles the toolbar's two timers.
+// barTimer handles the toolbar's timers.
 func barTimer(timer uintptr) {
 	var pt [2]int32
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	if timer == timerBarShow {
+	switch timer {
+	case timerBarShow:
 		pKillTimer.Call(hMain, timerBarShow)
 		barArmed = false
 		at := pt
@@ -883,12 +1041,30 @@ func barTimer(timer uintptr) {
 			showBar(true)
 		}
 		return
+	case timerBarSlide:
+		// A fifth of its height at a time, so in or out takes well under
+		// a tenth of a second.
+		full := sc(tabsHeight)
+		step := max(full/5, 1)
+		done := false
+		if barShown {
+			barSlide = max(barSlide-step, 0)
+			done = barSlide == 0
+		} else {
+			barSlide = min(barSlide+step, full)
+			done = barSlide == full
+		}
+		if done || !fullscreen {
+			pKillTimer.Call(hMain, timerBarSlide)
+		}
+		placeBar()
+		return
 	}
 	if !fullscreen || !barShown {
 		pKillTimer.Call(hMain, timerBarHide)
 		return
 	}
-	if barMenu {
+	if barMenu || barPinned || barDrag || qualityShown {
 		return
 	}
 	var rc rect
@@ -910,7 +1086,20 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 		return 1
 	case wmSize:
 		placeTips()
+	case 0x0215: // WM_CAPTURECHANGED: something else took the mouse
+		heldTab, tabDragging = nil, false
 	case wmMouseMove:
+		if heldTab != nil {
+			dragTab(x)
+			return 0
+		}
+		if barDrag {
+			var pt [2]int32
+			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			barOffset = barDragFrom + int(pt[0]) - barDragX
+			placeBar()
+			return 0
+		}
 		if !tracking {
 			tracking = true
 			track := struct {
@@ -926,20 +1115,60 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 	case wmMouseLeave:
 		tracking = false
 		stripHover(-1)
+	case wmLButtonUp:
+		if heldTab != nil {
+			moved := tabDragging
+			heldTab, tabDragging = nil, false
+			pReleaseCapture.Call()
+			if moved {
+				saveSettings() // the order is what opens next time
+			}
+			stripHover(x)
+			if cur.Load() != nil {
+				pSetFocus.Call(hView)
+			}
+			return 0
+		}
+		if barDrag {
+			barDrag = false
+			pReleaseCapture.Call()
+			// Kept as where it really is, not how far it was pulled.
+			var rc rect
+			pGetClientRect.Call(hMain, uintptr(unsafe.Pointer(&rc)))
+			bx, bw := barSpan(int(rc.right))
+			barOffset = bx - (int(rc.right)-bw)/2
+			saveSettings()
+		}
+		return 0
 	case wmLButtonDown:
 		g := stripGeometry()
-		switch {
-		case x >= g.fullX:
-			if cur.Load() != nil {
+		live := cur.Load() != nil
+		switch g.iconAt(x) {
+		case iconGrip:
+			var pt [2]int32
+			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			barDrag, barDragFrom, barDragX = true, barOffset, int(pt[0])
+			pSetCapture.Call(h)
+		case iconPin:
+			barPinned = !barPinned
+			saveSettings()
+			placeTips()
+			pInvalidateRect.Call(h, 0, 0)
+		case iconFull:
+			if live {
 				pPostMessage.Call(hMain, wmFullscreen, 0, 0)
 			}
-		case x >= g.sendX:
-			if cur.Load() != nil {
+		case iconSend:
+			if live {
 				var rc rect
 				pGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc)))
 				barMenu = true
 				sendMenuAt(rc.left+int32(g.sendX), rc.bottom)
 				barMenu = false
+			}
+		case iconBars:
+			if live {
+				toggleQuality()
 			}
 		default:
 			if i, onClose := g.tabAt(x); i >= 0 {
@@ -947,16 +1176,25 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 					closeTab(tb)
 				} else {
 					activate(tb, true)
-					if cur.Load() != nil {
-						pSetFocus.Call(hView)
-					}
+					// Held, it can be dragged along the strip to a new
+					// place; let go without moving, this was a click.
+					heldTab, heldX, tabDragging = tb, x, false
+					pSetCapture.Call(h)
 				}
 			}
 		}
 		return 0
+	case wmRButtonUp:
+		g := stripGeometry()
+		if i, _ := g.tabAt(x); i >= 0 && g.iconAt(x) == iconNone {
+			var pt [2]int32
+			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			styleMenu(tabs[i].target.name, tabs[i], pt[0], pt[1])
+		}
+		return 0
 	case wmMButtonUp:
 		g := stripGeometry()
-		if i, _ := g.tabAt(x); i >= 0 && x < g.sendX {
+		if i, _ := g.tabAt(x); i >= 0 && g.iconAt(x) == iconNone {
 			closeTab(tabs[i])
 		}
 		return 0
@@ -998,16 +1236,25 @@ func paintTabs(h uintptr) {
 
 	// Like a browser's tabs: the strip is a shade away from the tab in
 	// front, which is joined to a band of its own colour running along
-	// the bottom, above the remote screen.
+	// the bottom, above the remote screen. As the full-screen toolbar
+	// there is no band: the tab in front is a rounded patch.
 	band := sc(3)
+	if fullscreen {
+		band = 0
+	}
 	top, bottom := sc(5), height-band
+	if fullscreen {
+		bottom = height - sc(5)
+	}
 	fillRect(hdc, 0, 0, g.width, height, look.strip)
-	fillRect(hdc, 0, bottom, g.width, height, look.surface)
+	if band > 0 {
+		fillRect(hdc, 0, bottom, g.width, height, look.surface)
+	}
 	w := g.tabW
 	for i, tb := range tabs {
-		x := i*w + sc(6)
+		x := i*w + g.tabsX
 		right := x + w
-		if x >= g.sendX {
+		if x >= g.barsX {
 			break
 		}
 		// The dot says how the connection is; the words after the name
@@ -1024,13 +1271,31 @@ func paintTabs(h uintptr) {
 			label, ink, dot = label+"  (connecting...)", look.muted, look.busy
 		}
 		front, hot := tb == active, i == hotTab
+		// Its colour, if it has been given one, tints the tab: strongly
+		// in front, faintly behind.
+		colourIndex, iconIndex := styleOf(tb.target.name, tb)
+		tint, tinted := shade(colourIndex)
+		face := look.surface
+		if tinted {
+			face = mix(look.surface, tint, 30)
+		}
 		switch {
+		case front && fullscreen:
+			roundRect(hdc, x, top, right-sc(2), bottom, sc(6), face, face)
 		case front:
 			// Rounded at the top, square where it meets the band.
-			roundRect(hdc, x, top, right-sc(2), bottom+sc(8), sc(7), look.surface, look.surface)
-			fillRect(hdc, x, bottom, right-sc(2), height, look.surface)
+			roundRect(hdc, x, top, right-sc(2), bottom+sc(8), sc(7), face, face)
+			fillRect(hdc, x, bottom, right-sc(2), height, face)
 		case hot:
-			roundRect(hdc, x, top, right-sc(2), bottom-sc(3), sc(6), look.hover, look.hover)
+			back := look.hover
+			if tinted {
+				back = mix(look.hover, tint, 22)
+			}
+			roundRect(hdc, x, top, right-sc(2), bottom-band, sc(6), back, back)
+		case tinted:
+			back := mix(look.strip, tint, 16)
+			roundRect(hdc, x, top, right-sc(2), bottom-band, sc(6), back, back)
+			ink = look.muted
 		default:
 			ink = look.muted
 			// A hairline between neighbours, unless one of them is lit.
@@ -1039,7 +1304,7 @@ func paintTabs(h uintptr) {
 			}
 		}
 		mid := (top + bottom) / 2
-		if !front {
+		if !front && !fullscreen {
 			mid -= sc(1)
 		}
 		disc(hdc, x+sc(15), mid, sc(4), dot)
@@ -1055,34 +1320,74 @@ func paintTabs(h uintptr) {
 			}
 			glyph(hdc, hFontIconSmall, iconClose, closeL, mid-sc(9), closeL+sc(18), mid+sc(9), xInk)
 		}
-		drawText(hdc, label, x+sc(27), top, textR, bottom-(top+bottom-2*mid), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
+		if tinted {
+			// And a line of the colour itself along the top of the tab.
+			fillRect(hdc, x+sc(7), top, right-sc(9), top+sc(2), tint)
+		}
+		textL := x + sc(27)
+		if g := tabIcons[iconIndex].glyph; g != "" && w >= sc(110) {
+			iconInk := ink
+			if tinted {
+				iconInk = tint
+			}
+			glyph(hdc, hFontIcon, g, textL-sc(2), mid-sc(11), textL+sc(18), mid+sc(11), iconInk)
+			textL += sc(22)
+		}
+		drawText(hdc, label, textL, mid-sc(12), textR, mid+sc(12), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 	}
-	// The two icons at the right-hand end (over any tabs that did not
-	// fit): Send, which opens a menu, and Full screen.
+	// The icons at the right-hand end (over any tabs that did not fit):
+	// the signal bars, which open the connection card; Send, which opens
+	// a menu; and Full screen. The toolbar has a pin after them.
+	l := cur.Load()
+	live := l != nil
 	ink := look.text
-	live := cur.Load() != nil
 	if !live {
 		ink = look.faint
 	}
-	fillRect(hdc, g.sendX, 0, g.width, bottom, look.strip)
-	iconTop, iconBottom := top, bottom-sc(3)
-	if live && hotIcon == 1 {
-		roundRect(hdc, g.sendX+sc(3), iconTop, g.fullX-sc(3), iconBottom, sc(5), look.hover, look.hover)
+	fillRect(hdc, g.barsX, 0, g.width, bottom, look.strip)
+	iconTop, iconBottom := top, bottom-band
+	lit := func(icon, from, to int, on bool) {
+		switch {
+		case on:
+			roundRect(hdc, from+sc(3), iconTop, to-sc(3), iconBottom, sc(5), look.press, look.press)
+		case hotIcon == icon:
+			roundRect(hdc, from+sc(3), iconTop, to-sc(3), iconBottom, sc(5), look.hover, look.hover)
+		}
 	}
-	if live && hotIcon == 2 {
-		roundRect(hdc, g.fullX+sc(3), iconTop, g.width-sc(5), iconBottom, sc(5), look.hover, look.hover)
+	if live {
+		lit(iconBars, g.barsX, g.sendX, qualityShown)
+		lit(iconSend, g.sendX, g.fullX, false)
+		lit(iconFull, g.fullX, g.pinX, false)
 	}
-	glyph(hdc, hFontIcon, iconSend, g.sendX+sc(6), iconTop, g.sendX+sc(34), iconBottom, ink)
+	barInk := look.text
+	if qualityLevel(l) == 1 {
+		barInk = look.busy // a poor connection stands out
+	}
+	drawBars(hdc, g.barsX, iconTop, g.sendX, iconBottom, qualityLevel(l), barInk, look.faint)
+	glyph(hdc, hFontIcon, iconSendGlyph, g.sendX+sc(6), iconTop, g.sendX+sc(34), iconBottom, ink)
 	glyph(hdc, hFontIconSmall, iconChevronDown, g.sendX+sc(32), iconTop+sc(1), g.fullX-sc(6), iconBottom, ink)
 	icon := iconFullScreen
 	if fullscreen {
 		icon = iconBackToWindow
 	}
-	glyph(hdc, hFontIcon, icon, g.fullX+sc(3), iconTop, g.width-sc(5), iconBottom, ink)
-	// As a toolbar floating over the picture, an outline.
+	glyph(hdc, hFontIcon, icon, g.fullX+sc(3), iconTop, g.pinX-sc(3), iconBottom, ink)
 	if fullscreen {
-		fillRect(hdc, 0, 0, 1, height, look.line)
-		fillRect(hdc, g.width-1, 0, g.width, height, look.line)
-		fillRect(hdc, 0, height-1, g.width, height, look.line)
+		lit(iconPin, g.pinX, g.width-sc(2), barPinned)
+		pin := iconPinGlyph
+		if barPinned {
+			pin = iconPinnedGlyph
+		}
+		glyph(hdc, hFontIcon, pin, g.pinX+sc(3), iconTop, g.width-sc(5), iconBottom, look.text)
+		// The handle: two columns of dots.
+		dots := look.faint
+		if hotIcon == iconGrip || barDrag {
+			dots = look.text
+		}
+		for col := 0; col < 2; col++ {
+			for row := 0; row < 3; row++ {
+				cx, cy := sc(6)+col*sc(5), height/2-sc(5)+row*sc(5)
+				fillRect(hdc, cx, cy, cx+sc(2), cy+sc(2), dots)
+			}
+		}
 	}
 }

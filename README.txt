@@ -40,8 +40,7 @@ C:\Program Files\Deskbridge as an administrator, then restart the PC.
 
 The version number is shown in setup's title and in each program's
 Properties > Details. The bottom of the client's left pane shows the
-client's version, the version of the server it is connected to, and
-how many frames a second are arriving.
+client's version and the version of the server it is connected to.
 
 INTERNET
   Normally the client reaches a PC by its own address, which only works
@@ -106,7 +105,8 @@ INTERNET
   From then on, opening a saved connection tries the PC's own address
   first. If that has not answered within a second and a half, the relay
   is tried as well, and whichever answers is used (the PC's own address
-  if both do). The bottom of the pane says which: "Local network" or
+  if both do). The connection card (click the signal bars at the end
+  of the strip of tabs) says which: "Local network" or
   "Internet (relay)". Checking and
   updating saved servers works through the relay in the same way.
 
@@ -115,9 +115,9 @@ INTERNET
   The server measures what the connection carries and fits the picture
   to it: a large change is sent in pieces, top of the screen first,
   photographs are compressed a little harder, and video for motion
-  starts sooner and at a bit rate the connection can take. The bottom
-  of the pane shows what was measured, for example
-  "Internet (relay) | 14 Mbit/s | 85 ms". No speed is shown while the
+  starts sooner and at a bit rate the connection can take. The
+  connection card shows what was measured: the speed and the round
+  trip. The speed reads "As fast as a local network" while the
   connection has not been seen to hold anything up, as on a local
   network, where nothing changes. "Video for motion" makes the biggest
   difference on a slow connection; keep it ticked.
@@ -267,6 +267,13 @@ UPDATING
     so a tampered or unofficial setup program is refused on both PCs.
   - A server that was started by hand (not installed) cannot update
     itself; run setup on that PC instead.
+  - "Check for updates", at the bottom of the left pane, looks straight
+    away instead of waiting for the next check (the client looks by
+    itself when it starts and every six hours). It looks up the newest
+    version on the release channel you follow, asks every saved PC that
+    has a remembered password which version it runs, and lists this PC
+    and each of them in the pane: up to date, can be updated, or not
+    answering. Whatever can be updated is then on the Update button.
   - What an update did is recorded in update.log in
     C:\Program Files\Deskbridge.
 
@@ -286,6 +293,67 @@ USING THE CLIENT
   opens on its own when details are missing, a connection fails, or you
   close the last connection.
 
+  YOUR PCS
+  While no connection is open, the right-hand side shows a card for
+  each saved connection: a small picture of its screen as it was last
+  seen, its name, and how its PC is: "Online" with its version, "Not
+  answering", "Password not accepted", or "Password not saved". Click a
+  card to connect; one without a saved password asks for it first.
+
+  - Only connections saved with "Remember password" can say whether
+    their PC is online: the client asks them quietly, once a minute
+    while the cards are on show, without disturbing anyone using them.
+  - The pictures are kept in your Windows profile (in the folder
+    AppData\Roaming\Deskbridge\previews), encrypted for your Windows
+    account like the remembered passwords, and each is deleted when
+    you Forget its connection.
+
+  WAKING A SLEEPING PC
+  The client can wake a PC that has gone to sleep, using "Wake-on-LAN":
+  a special packet that a sleeping PC's network adapter still listens
+  for. Connect to the PC once while it is awake (client and server both
+  1.14.0 or newer); it tells the client what it needs, and that is kept
+  with the saved connection. From then on:
+
+  - Connecting to it (the Connect button, or its card under "Your PCs")
+    sends a wake-up first, in case it is asleep. The tab keeps trying,
+    and connects once the PC is up, usually within a minute.
+  - "Wake up", in the menu that opens with a right-click on its card or
+    on its tab while not connected, sends one without connecting.
+  - A tab that reconnects by itself never sends one, so a PC you let
+    sleep is not woken again the moment it dozes off.
+
+  The wake-up goes out two ways at once: from this PC, which works when
+  both are on the same network; and through every other PC connected at
+  the time, each of which broadcasts it on its own network. That second
+  way is how to wake a PC from away: connect to a PC at home that is
+  awake (through the relay, say), then connect to the sleeping one. A
+  Steam Deck running the Deskbridge server can do the passing on too.
+
+  What it depends on, which Deskbridge cannot change:
+  - The packet cannot cross the internet by itself. Something awake on
+    the sleeping PC's own network has to send it: this PC, or another
+    Deskbridge server there.
+  - The sleeping PC's network adapter must be able to listen while
+    asleep. Wired adapters nearly always can. Wi-Fi adapters often
+    cannot, or only on some PCs; and many laptops, most Windows on Arm
+    ones among them, sleep in a way ("Modern Standby") that turns the
+    adapter off. If a PC will not wake over Wi-Fi, a network cable is
+    the fix that works.
+  - Waking may also need turning on in the PC's firmware (BIOS) setup,
+    under a name such as "Wake on LAN" or "Power on by PCI-E".
+  - It wakes a PC from sleep and usually from hibernation. From fully
+    shut down, only on some PCs.
+  - A Steam Deck cannot be woken this way.
+
+  On the server's side, Windows has a setting for each network adapter,
+  "wake on magic packet", which is often off for Wi-Fi. The Deskbridge
+  server turns it on for adapters that have it off (once for each: the
+  adapter drops off the network for a moment as it changes), and leaves
+  alone those that have it on or cannot do it; what it did is in
+  deskbridge.log. To stop it doing so, put an empty file called nowake.txt
+  in the server's folder (C:\Program Files\Deskbridge).
+
   SEVERAL CONNECTIONS AT ONCE
   Each connection has a tab in the strip above the remote screen,
   labelled with its connection name and a dot: green when connected,
@@ -296,15 +364,32 @@ USING THE CLIENT
 
   - Click a tab to switch to it. Ctrl+Alt+PageDown and Ctrl+Alt+PageUp
     step to the next and previous tab, which also works in full screen.
-  - The strip ends with two icons; rest the pointer on one to see its
-    name. "Send to remote PC" opens a menu (Ctrl+Alt+Del, Lock, Task
-    Manager and so on) and "Full screen" does what it says.
+  - The strip ends with three icons; rest the pointer on one to see
+    its name. The signal bars show how good the connection in front is,
+    one to four of them, and open a card with the details: how the
+    connection reaches the PC, its speed and round trip as the server
+    measures them, the frames arriving each second, and the remote
+    screen's size. (Few frames arrive while nothing on the remote
+    screen is changing; that is normal.) Click the bars again, or the
+    remote screen, to close it. "Send to remote PC" opens a menu
+    (Ctrl+Alt+Del, Lock, Task Manager and so on) and "Full screen" does
+    what it says.
   - In full screen the strip is put away. Rest the pointer at the very
-    top edge of the screen, in the middle, and it drops down as a
-    toolbar: the tabs, Send, and "Exit full screen". It goes away once
-    the pointer has left it. It appears only over the middle of the
-    screen, so the remote PC's own top corners stay within reach, and
-    not for a pointer that is only passing the edge.
+    top edge of the screen, in the middle, and it slides down as a
+    toolbar: the tabs, the same icons, and "Exit full screen". It
+    slides away once the pointer has left it. It is only as wide as it
+    needs to be, so the remote PC's own top corners stay within reach,
+    and it does not appear for a pointer that is only passing the edge.
+    Drag it by the dots at its left-hand end to move it along the top
+    edge, out of the way of what is under it; click the pin at its
+    right-hand end to keep it on show. Both are remembered.
+  - Drag a tab along the strip to put the tabs in the order you like.
+    The order is kept, and is the order they reopen in next time.
+  - Right-click a tab to give its connection a colour and an icon, so
+    it is easy to pick out: the colour tints the tab and the icon sits
+    before the name. Both are kept with the saved connection, and show
+    on its card under "Your PCs" too (right-click a card to choose them
+    there). Choose "None" to take one off.
   - Click a tab's x, or middle-click the tab, to close that connection.
     The pane's Disconnect button closes the tab in front.
   - The tab in front is the one you see and control. It alone gets the
@@ -410,7 +495,9 @@ USING THE CLIENT
                                settings: Frames per second, Quality,
                                and yes or no for Sound, Allow sleep,
                                Copy and paste, Video for motion and
-                               Fast capture.
+                               Fast capture; and last the tab's Colour
+                               and Icon, by name (such as Blue and
+                               Laptop; empty for none).
   Remote display               Which of the remote PC's displays to
                                show, or all of them side by side. Each
                                connection remembers its own. The list follows
@@ -433,7 +520,8 @@ USING THE CLIENT
                                while all displays are shown together.
   Frames per second            Up to 120. This is a ceiling, not a
                                promise: the rate actually arriving is
-                               shown at the bottom of the pane. Lower it
+                               on the connection card (the signal
+                               bars in the strip of tabs). Lower it
                                on a slow network. Above 60 needs the
                                remote PC's display set to a refresh rate
                                that high, and a screen on this PC that
@@ -543,12 +631,19 @@ COPY AND PASTE
   dropped them and presses Ctrl+V there, and Windows on the remote PC
   shows its copy progress window.
 
+  A card in the bottom right-hand corner of the client shows them on
+  their way: the file being sent, how much has gone, and how fast. Its x
+  stops them (the remote PC then says the copy failed). The same card
+  appears when files copied on this PC are pasted on the remote one.
+  Files coming the other way are copied by File Explorer on this PC,
+  which shows its own progress.
+
   - Drop on a folder window or the desktop and the files land there.
     Dropping on a folder's icon puts them in the folder that is open,
     not inside the icon's folder.
   - The click is a real click on the remote PC, so drop on the window
     you mean rather than on a button or a link.
-  - It needs "Share copy and paste" ticked, and it replaces what is on
+  - It needs "Share copy and paste" switched on, and it replaces what is on
     the remote PC's clipboard.
   - With a server older than 1.7.0 the files reach the remote PC's
     clipboard but are not pasted for you: click where you want them and

@@ -177,7 +177,8 @@ var (
 	look    palette
 	brushes = map[uint32]uintptr{}
 
-	hFontBold, hFontIcon, hFontIconSmall uintptr
+	hFontBold, hFontTitle                     uintptr
+	hFontIcon, hFontIconSmall, hFontIconLarge uintptr
 )
 
 // brush gives a solid brush of a colour, made once and kept.
@@ -242,7 +243,10 @@ const (
 	iconChevronRight = ""
 	iconChevronDown  = ""
 	iconClose        = ""
-	iconSend         = ""
+	iconSendGlyph    = ""
+	iconPinGlyph     = "\uE718"
+	iconPinnedGlyph  = "\uE840"
+	iconScreen       = "\uE7F4"
 	iconFullScreen   = ""
 	iconBackToWindow = ""
 )
@@ -256,6 +260,8 @@ func makeFonts() {
 	hFontBold = font(10, 600, "Segoe UI")
 	hFontIcon = font(10, 400, "Segoe MDL2 Assets")
 	hFontIconSmall = font(7, 400, "Segoe MDL2 Assets")
+	hFontIconLarge = font(30, 400, "Segoe MDL2 Assets")
+	hFontTitle = font(16, 600, "Segoe UI")
 }
 
 // ---------- the dark versions of Windows' own parts ----------
@@ -638,13 +644,12 @@ var pGetStockObject = gdi32.NewProc("GetStockObject")
 // ---------- tooltips ----------
 
 var (
-	pTipSend       = u16ptr("Send to remote PC")
-	pTipFull       = u16ptr("Full screen (Ctrl+Alt+Enter)")
-	pTipExitFull   = u16ptr("Exit full screen (Ctrl+Alt+Enter)")
-	hTip           uintptr
-	tipsAdded      bool
-	tipFullShown   *uint16
-	tipSend, tipFS rect
+	hTip    uintptr
+	tipText = map[string]*uint16{} // kept, because the tooltips hold on to them
+	tipsNow [4]struct {
+		area rect
+		text string
+	}
 )
 
 // toolInfo describes one area a tooltip belongs to.
@@ -666,7 +671,8 @@ func makeTips() {
 		popup|alwaysTip|noPrefix, 0, 0, 0, 0, hMain, 0, inst, 0)
 }
 
-// placeTips keeps the tooltips of the strip's two icons over the icons.
+// placeTips keeps the tooltips of the strip's icons over the icons, and
+// saying the right thing.
 func placeTips() {
 	if hTip == 0 || hTabs == 0 {
 		return
@@ -675,34 +681,46 @@ func placeTips() {
 	g := stripGeometry()
 	var rc rect
 	pGetClientRect.Call(hTabs, uintptr(unsafe.Pointer(&rc)))
-	send := rect{int32(g.sendX), 0, int32(g.fullX), rc.bottom}
-	full := rect{int32(g.fullX), 0, int32(g.width), rc.bottom}
-	fullText := pTipFull
+	span := func(from, to int) rect { return rect{int32(from), 0, int32(to), rc.bottom} }
+	full, pin := "Full screen (Ctrl+Alt+Enter)", "Keep this toolbar on show"
 	if fullscreen {
-		fullText = pTipExitFull
+		full = "Exit full screen (Ctrl+Alt+Enter)"
 	}
-	tool := func(id uintptr, area rect, text *uint16) *toolInfo {
-		ti := &toolInfo{flags: subclassed, hwnd: hTabs, id: id, rc: area, text: text}
-		ti.size = uint32(unsafe.Sizeof(*ti))
-		return ti
+	if barPinned {
+		pin = "Let this toolbar hide again"
 	}
-	if !tipsAdded {
-		tipsAdded = true
-		pSendMessage.Call(hTip, addTool, 0, uintptr(unsafe.Pointer(tool(1, send, pTipSend))))
-		pSendMessage.Call(hTip, addTool, 0, uintptr(unsafe.Pointer(tool(2, full, fullText))))
-		tipSend, tipFS, tipFullShown = send, full, fullText
-		return
+	want := [4]struct {
+		area rect
+		text string
+	}{
+		{span(g.barsX, g.sendX), "Connection quality"},
+		{span(g.sendX, g.fullX), "Send to remote PC"},
+		{span(g.fullX, g.pinX), full},
+		{span(g.pinX, g.width), pin}, // no width at all unless in full screen
 	}
-	if send != tipSend {
-		tipSend = send
-		pSendMessage.Call(hTip, newRect, 0, uintptr(unsafe.Pointer(tool(1, send, pTipSend))))
-	}
-	if full != tipFS {
-		tipFS = full
-		pSendMessage.Call(hTip, newRect, 0, uintptr(unsafe.Pointer(tool(2, full, fullText))))
-	}
-	if fullText != tipFullShown {
-		tipFullShown = fullText
-		pSendMessage.Call(hTip, updateText, 0, uintptr(unsafe.Pointer(tool(2, full, fullText))))
+	for i, t := range want {
+		was := tipsNow[i]
+		if t == was {
+			continue
+		}
+		text := tipText[t.text]
+		if text == nil {
+			text = u16ptr(t.text)
+			tipText[t.text] = text
+		}
+		ti := toolInfo{flags: subclassed, hwnd: hTabs, id: uintptr(i + 1), rc: t.area, text: text}
+		ti.size = uint32(unsafe.Sizeof(ti))
+		switch {
+		case was.text == "":
+			pSendMessage.Call(hTip, addTool, 0, uintptr(unsafe.Pointer(&ti)))
+		default:
+			if t.area != was.area {
+				pSendMessage.Call(hTip, newRect, 0, uintptr(unsafe.Pointer(&ti)))
+			}
+			if t.text != was.text {
+				pSendMessage.Call(hTip, updateText, 0, uintptr(unsafe.Pointer(&ti)))
+			}
+		}
+		tipsNow[i] = t
 	}
 }
