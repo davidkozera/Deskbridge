@@ -545,6 +545,12 @@ USING THE CLIENT
                                misbehaves, switch it off to go back to the
                                standard method; Deskbridge also falls
                                back by itself if fast capture fails.
+                               From 1.14.0 it also asks Windows which
+                               parts of the screen changed and fetches
+                               only those, so a small change on a large
+                               (1440p, 4K) screen costs the server very
+                               little; the whole screen is fetched
+                               afresh every few seconds as a check.
   Full screen                  (An icon at the end of the strip of
                                tabs.) Also Ctrl+Alt+Enter, which is the way
                                back out.

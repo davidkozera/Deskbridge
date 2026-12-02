@@ -866,7 +866,12 @@ func videoLoop(s *session) {
 		if !same || prev == nil || recheck {
 			// Fast capture already knows when nothing changed; otherwise
 			// compare with the last frame sent.
-			rects = proto.DirtyRects(c.pix, prev, c.w, c.h, 64)
+			if c.areasKnown && !same && !recheck && prev != nil {
+				// Fast capture said where the changes are: look only there.
+				rects = proto.DirtyRectsIn(c.pix, prev, c.w, c.h, 64, c.areas)
+			} else {
+				rects = proto.DirtyRects(c.pix, prev, c.w, c.h, 64)
+			}
 			recheck = false
 		}
 		// How much changed, leaving out what is only waiting its turn to

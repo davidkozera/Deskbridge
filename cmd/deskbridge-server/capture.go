@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"deskbridge/internal/proto"
 )
 
 // monitor is one display's place on the desktop, in pixels. The main
@@ -84,9 +86,16 @@ type capturer struct {
 	monsAt time.Time
 
 	// Fast capture: one duplication per display in parts.
-	dups     []*dda
-	seen     []uint64      // which picture each last gave us (see dda.grab)
-	primed   []bool        // which of them have delivered a first picture
+	dups    []*dda
+	seen    []uint64 // which picture each last gave us (see dda.grab)
+	primed  []bool   // which of them have delivered a first picture
+	partial []bool   // which of them pix has had every frame from, so that the next need only bring what changed
+
+	// After a grab that brought a new picture: if areasKnown, nothing
+	// outside areas differs from the picture before.
+	areas      []proto.Rect
+	areasKnown bool
+
 	live     bool          // pix is wholly from them, so "nothing changed" can be trusted
 	fast     bool          // the last picture came from fast capture
 	dupRetry time.Time     // when to next try after a failure
@@ -98,7 +107,7 @@ func (c *capturer) dropDups() {
 	for _, d := range c.dups {
 		d.drop()
 	}
-	c.dups, c.seen, c.primed, c.live = nil, nil, nil, false
+	c.dups, c.seen, c.primed, c.partial, c.live = nil, nil, nil, nil, false
 }
 
 func (c *capturer) free() {
@@ -228,15 +237,17 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 				log.Printf("capture: fast capture unavailable, using the standard method: %v", err)
 			}
 		} else {
-			c.dups, c.seen, c.primed = ds, make([]uint64, len(ds)), make([]bool, len(ds))
+			c.dups, c.seen, c.primed, c.partial = ds, make([]uint64, len(ds)), make([]bool, len(ds)), make([]bool, len(ds))
 			if c.dupNote != "fast" {
 				c.dupNote = "fast"
 				log.Print("capture: using fast capture (Desktop Duplication)")
 			}
 		}
 	}
+	c.areas, c.areasKnown = c.areas[:0], false
 	if c.dups != nil {
 		frame, lost, ready := false, false, true
+		allKnown := true
 		for i, d := range c.dups {
 			m := c.parts[i]
 			// Wait for a change on the first display only, so the others
@@ -248,9 +259,15 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 			if !c.primed[i] {
 				wait = max(wait, 100)
 			}
-			switch d.grab(&c.seen[i], c.pix, c.w, m.x-c.x, m.y-c.y, m.w, m.h, wait) {
+			result, areas, known := d.grab(&c.seen[i], c.pix, c.w, m.x-c.x, m.y-c.y, m.w, m.h, wait, c.partial[i])
+			switch result {
 			case ddaFrame:
-				frame, c.primed[i] = true, true
+				frame, c.primed[i], c.partial[i] = true, true, true
+				allKnown = allKnown && known
+				for _, a := range areas {
+					a.X, a.Y = a.X+m.x-c.x, a.Y+m.y-c.y
+					c.areas = append(c.areas, a)
+				}
 			case ddaSame:
 			default:
 				lost = true
@@ -269,12 +286,16 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 			c.dupRetry = now.Add(c.dupDelay)
 		case ready:
 			c.live, c.fast, c.dupDelay = true, true, 0
+			c.areasKnown = frame && allKnown
 			return !frame, true
 		}
 		// Not every display has delivered a picture yet: use the standard
 		// method meanwhile.
 	}
 	// SRCCOPY | CAPTUREBLT, from the rectangle's place on the desktop.
+	for i := range c.partial {
+		c.partial[i] = false // pix is about to hold a picture from elsewhere
+	}
 	r, _, _ := pBitBlt.Call(c.memDC, 0, 0, uintptr(c.w), uintptr(c.h), c.screenDC, uintptr(c.x), uintptr(c.y), 0x00CC0020|0x40000000)
 	pGdiFlush.Call()
 	c.live, c.fast = false, false

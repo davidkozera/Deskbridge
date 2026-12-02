@@ -59,6 +59,64 @@ func DirtyRects(cur, prev []byte, w, h, tile int) []Rect {
 	return out
 }
 
+// DirtyRectsIn is DirtyRects for when it is known that nothing outside
+// areas has changed since prev: only the tiles those touch are compared,
+// which on a large screen with a small change is nearly all of the work
+// saved. It gives what DirtyRects would, provided that is true.
+func DirtyRectsIn(cur, prev []byte, w, h, tile int, areas []Rect) []Rect {
+	if prev == nil || w <= 0 || h <= 0 {
+		return DirtyRects(cur, prev, w, h, tile)
+	}
+	cols, rows := (w+tile-1)/tile, (h+tile-1)/tile
+	look := make([]bool, cols*rows)
+	any := false
+	for _, a := range areas {
+		x0, y0 := max(a.X, 0), max(a.Y, 0)
+		x1, y1 := min(a.X+a.W, w), min(a.Y+a.H, h)
+		if x1 <= x0 || y1 <= y0 {
+			continue
+		}
+		for ty := y0 / tile; ty <= (y1-1)/tile; ty++ {
+			for tx := x0 / tile; tx <= (x1-1)/tile; tx++ {
+				look[ty*cols+tx] = true
+			}
+		}
+		any = true
+	}
+	if !any {
+		return nil
+	}
+	var out []Rect
+	stride := w * 4
+	for ty := 0; ty < rows; ty++ {
+		y := ty * tile
+		bh := min(tile, h-y)
+		runStart := -1
+		for tx := 0; tx <= cols; tx++ {
+			x := tx * tile
+			dirty := false
+			if tx < cols && look[ty*cols+tx] {
+				bw := min(tile, w-x)
+				for r := y; r < y+bh; r++ {
+					o := r*stride + x*4
+					if !bytes.Equal(cur[o:o+bw*4], prev[o:o+bw*4]) {
+						dirty = true
+						break
+					}
+				}
+			}
+			if dirty && runStart < 0 {
+				runStart = x
+			}
+			if !dirty && runStart >= 0 {
+				out = append(out, Rect{runStart, y, min(x, w) - runStart, bh})
+				runStart = -1
+			}
+		}
+	}
+	return out
+}
+
 var flateWriters = sync.Pool{New: func() any {
 	fw, _ := flate.NewWriter(nil, flate.BestSpeed)
 	return fw
