@@ -25,6 +25,7 @@ import (
 	"deskbridge/internal/proto"
 	"deskbridge/internal/relay"
 	"deskbridge/internal/update"
+	"deskbridge/internal/wake"
 	"deskbridge/internal/winclip"
 )
 
@@ -246,6 +247,8 @@ type link struct {
 	relayed   bool                   // it goes through the relay rather than straight to the server
 	relayInfo atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
 	relayTold bool                   // UI thread: this client has told it which relay to use
+	wakeInfo  atomic.Pointer[[]byte] // the hardware addresses the server says wake it (see wake.go)
+	canWake   atomic.Bool            // it can send wake-ups for other PCs
 	steamos   atomic.Bool            // the server is a Steam Deck
 	linkKbit  atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs    atomic.Int32           // and its round trip, 0 until measured
@@ -1393,6 +1396,13 @@ func receiver(l *link) {
 				l.linkKbit.Store(int64(binary.LittleEndian.Uint32(p)))
 				l.linkMs.Store(int32(binary.LittleEndian.Uint16(p[4:])))
 			}
+		case proto.MsgWakeInfo:
+			if len(p) <= 6*wake.MaxAddresses {
+				info := append([]byte(nil), p...)
+				l.wakeInfo.Store(&info)
+				l.canWake.Store(true)
+				pPostMessage.Call(hMain, wmWakeInfo, l.id, 0)
+			}
 		case proto.MsgRelayInfo:
 			if len(p) <= 400 {
 				info := string(p)
@@ -1518,6 +1528,11 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 	case wmRelayInfo: // wParam: the connection whose server said how it is reached through the relay
 		if tb := tabOfLink(wParam); tb != nil {
 			relayInfoArrived(tb)
+		}
+		return 0
+	case wmWakeInfo: // wParam: the connection whose server said how it is woken
+		if tb := tabOfLink(wParam); tb != nil {
+			wakeInfoArrived(tb)
 		}
 		return 0
 	case wmHome:

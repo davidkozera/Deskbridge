@@ -308,6 +308,52 @@ USING THE CLIENT
     account like the remembered passwords, and each is deleted when
     you Forget its connection.
 
+  WAKING A SLEEPING PC
+  The client can wake a PC that has gone to sleep, using "Wake-on-LAN":
+  a special packet that a sleeping PC's network adapter still listens
+  for. Connect to the PC once while it is awake (client and server both
+  1.14.0 or newer); it tells the client what it needs, and that is kept
+  with the saved connection. From then on:
+
+  - Connecting to it (the Connect button, or its card under "Your PCs")
+    sends a wake-up first, in case it is asleep. The tab keeps trying,
+    and connects once the PC is up, usually within a minute.
+  - "Wake up", in the menu that opens with a right-click on its card or
+    on its tab while not connected, sends one without connecting.
+  - A tab that reconnects by itself never sends one, so a PC you let
+    sleep is not woken again the moment it dozes off.
+
+  The wake-up goes out two ways at once: from this PC, which works when
+  both are on the same network; and through every other PC connected at
+  the time, each of which broadcasts it on its own network. That second
+  way is how to wake a PC from away: connect to a PC at home that is
+  awake (through the relay, say), then connect to the sleeping one. A
+  Steam Deck running the Deskbridge server can do the passing on too.
+
+  What it depends on, which Deskbridge cannot change:
+  - The packet cannot cross the internet by itself. Something awake on
+    the sleeping PC's own network has to send it: this PC, or another
+    Deskbridge server there.
+  - The sleeping PC's network adapter must be able to listen while
+    asleep. Wired adapters nearly always can. Wi-Fi adapters often
+    cannot, or only on some PCs; and many laptops, most Windows on Arm
+    ones among them, sleep in a way ("Modern Standby") that turns the
+    adapter off. If a PC will not wake over Wi-Fi, a network cable is
+    the fix that works.
+  - Waking may also need turning on in the PC's firmware (BIOS) setup,
+    under a name such as "Wake on LAN" or "Power on by PCI-E".
+  - It wakes a PC from sleep and usually from hibernation. From fully
+    shut down, only on some PCs.
+  - A Steam Deck cannot be woken this way.
+
+  On the server's side, Windows has a setting for each network adapter,
+  "wake on magic packet", which is often off for Wi-Fi. The Deskbridge
+  server turns it on for adapters that have it off (once for each: the
+  adapter drops off the network for a moment as it changes), and leaves
+  alone those that have it on or cannot do it; what it did is in
+  deskbridge.log. To stop it doing so, put an empty file called nowake.txt
+  in the server's folder (C:\Program Files\Deskbridge).
+
   SEVERAL CONNECTIONS AT ONCE
   Each connection has a tab in the strip above the remote screen,
   labelled with its connection name and a dot: green when connected,

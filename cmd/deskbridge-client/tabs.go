@@ -380,6 +380,9 @@ func startConnect() {
 		setStatus("Enter the computer's name or IP address and the password first.")
 		return
 	}
+	if tb := tabFor(t); tb == nil || tb.l == nil {
+		wakeOnConnect(t.name) // in case it is asleep
+	}
 	if tb := tabFor(t); tb != nil {
 		if !tb.stopped() {
 			sameName := strings.EqualFold(tb.target.name, t.name)

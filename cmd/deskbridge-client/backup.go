@@ -213,6 +213,7 @@ func importConnections() {
 		if i := findComputer(c.name); i >= 0 {
 			if strings.EqualFold(computers[i].host, c.host) {
 				c.modes = computers[i].modes // still the same PC's display
+				c.macs = computers[i].macs   // and its network adapters
 			}
 			// A file that says nothing about them (one from before they
 			// existed) leaves the ones already chosen.

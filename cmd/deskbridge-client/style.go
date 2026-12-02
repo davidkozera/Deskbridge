@@ -98,7 +98,7 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	}
 	defer pDestroyMenu.Call(menu) // takes the two inside it along
 	const popup, checked, separator = 0x0010, 0x0008, 0x0800
-	const colourBase, iconBase, closeID = 100, 200, 1
+	const colourBase, iconBase, closeID, wakeID = 100, 200, 1, 2
 	colour, icon := styleOf(name, tb)
 	for i, c := range tabColours {
 		flags := uintptr(0)
@@ -116,6 +116,11 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	}
 	pAppendMenu.Call(menu, popup, colours, uintptr(unsafe.Pointer(u16ptr("Colour"))))
 	pAppendMenu.Call(menu, popup, icons, uintptr(unsafe.Pointer(u16ptr("Icon"))))
+	// "Wake up" is for a saved PC that is not connected.
+	if findComputer(name) >= 0 && (tb == nil || tb.l == nil) {
+		pAppendMenu.Call(menu, separator, 0, 0)
+		pAppendMenu.Call(menu, 0, wakeID, uintptr(unsafe.Pointer(u16ptr("Wake up"))))
+	}
 	if tb != nil {
 		pAppendMenu.Call(menu, separator, 0, 0)
 		pAppendMenu.Call(menu, 0, closeID, uintptr(unsafe.Pointer(u16ptr("Close tab"))))
@@ -125,6 +130,9 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	choice, _, _ := pTrackPopupMenu.Call(menu, 0x0100|0x0080|0x0002, uintptr(x), uintptr(y), 0, hMain, 0)
 	barMenu = false
 	switch c := int(choice); {
+	case c == wakeID:
+		wakeAsked(name)
+		return
 	case c == closeID && tb != nil:
 		if tabByID(tb.id) == tb {
 			closeTab(tb)

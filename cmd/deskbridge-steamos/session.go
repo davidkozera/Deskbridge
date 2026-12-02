@@ -29,6 +29,7 @@ import (
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/update"
+	"deskbridge/internal/wake"
 )
 
 const tile = 64
@@ -127,6 +128,9 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 
 	c.Send(proto.MsgNotice, false, notice(proto.NoticeVersion, versionShown))
 	c.Send(proto.MsgRelayInfo, true, relayInfo())
+	// No addresses: a Steam Deck cannot be woken over the network. Saying
+	// so all the same tells the client that it can wake other PCs.
+	c.Send(proto.MsgWakeInfo, true, nil)
 	go s.videoLoop()
 	go s.audioLoop()
 	s.inputLoop()
@@ -264,6 +268,19 @@ func (s *session) inputLoop() {
 				go exec.Command("systemctl", "poweroff").Run()
 			default:
 				s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "That shortcut belongs to Windows; a Steam Deck has no equivalent. Restart and Shut down work."))
+			}
+		case proto.MsgWake:
+			// A PC on this network is asleep and the client cannot reach
+			// it to wake it; this one can.
+			if macs := wake.Decode(p); macs != nil {
+				go func() {
+					if _, err := wake.Send(macs); err != nil {
+						log.Printf("%s: a wake-up could not be sent: %v", s.remote, err)
+						s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "The Steam Deck could not send the wake-up: "+err.Error()+"."))
+						return
+					}
+					log.Printf("%s: sent a wake-up for %s", s.remote, wake.Format(macs))
+				}()
 			}
 		case proto.MsgRelaySet:
 			address, key, _ := strings.Cut(string(p), "\n")

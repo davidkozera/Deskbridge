@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/hex"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"deskbridge/internal/proto"
 	"deskbridge/internal/relay"
+	"deskbridge/internal/wake"
 )
 
 const (
@@ -37,13 +39,14 @@ const (
 type computer struct {
 	name, host, port string
 	password         []byte
-	res              resolution   // zero: leave the remote display as it is
-	display          int          // noPreference, -1 for all, or a display's index
-	modes            []resolution // what its display offered when last connected
-	opts             options      // its frame rate, quality and tick boxes
-	hasOpts          bool         // false for one saved before each connection kept its own
-	relayID          string       // what it goes by at the relay, once it has said (see internet.go)
-	colour, icon     int          // its tab's colour and icon, 0 for none (see style.go)
+	res              resolution         // zero: leave the remote display as it is
+	display          int                // noPreference, -1 for all, or a display's index
+	modes            []resolution       // what its display offered when last connected
+	opts             options            // its frame rate, quality and tick boxes
+	hasOpts          bool               // false for one saved before each connection kept its own
+	relayID          string             // what it goes by at the relay, once it has said (see internet.go)
+	colour, icon     int                // its tab's colour and icon, 0 for none (see style.go)
+	macs             []net.HardwareAddr // what wakes it, once it has said (see wake.go)
 }
 
 // target is everything needed to connect.
@@ -230,6 +233,13 @@ func storeEntry(t target, remember bool, tb *tab) int {
 	if i < 0 && tb != nil {
 		c.colour, c.icon = tb.colour, tb.icon // chosen on its tab before it was saved
 	}
+	if tb != nil && tb.l != nil {
+		if info := tb.l.wakeInfo.Load(); info != nil {
+			if macs := wake.Decode(*info); len(macs) > 0 {
+				c.macs = macs
+			}
+		}
+	}
 	switch {
 	case tb != nil:
 		c.res, c.display = tb.wantedRes, tb.wantedDisplay
@@ -344,7 +354,7 @@ func computerLines() []string {
 		}
 		lines = append(lines, "connection="+strings.Join([]string{c.name, c.host, c.port, hex.EncodeToString(c.password),
 			c.res.String(), strconv.Itoa(c.display), strings.Join(modes, ","), opts, c.relayID,
-			strconv.Itoa(c.colour), strconv.Itoa(c.icon)}, "|"))
+			strconv.Itoa(c.colour), strconv.Itoa(c.icon), wake.Format(c.macs)}, "|"))
 	}
 	return lines
 }
@@ -388,6 +398,9 @@ func parseConnection(v string) {
 		if n, err := strconv.Atoi(parts[10]); err == nil && n > 0 && n < len(tabIcons) {
 			c.icon = n
 		}
+	}
+	if len(parts) > 11 {
+		c.macs = wake.Parse(parts[11])
 	}
 	computers = append(computers, c)
 }
