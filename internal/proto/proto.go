@@ -43,6 +43,10 @@ const (
 	MsgCacheDrop    = 55 // id u32, any number of them: forget what was kept under those numbers
 	MsgAsleep       = 56 // u8: 1 once the server has stopped sending the screen as MsgSleep asked, 0 when it starts again
 	MsgRecord       = 57 // text: the server's record of how it has been doing lately, as MsgRecordGet asked (see internal/recorder)
+	MsgSession      = 61 // 16 bytes: this connection's token, for the client to come back with if the connection drops (see internal/resume)
+	MsgResumed      = 62 // u8: the answer to MsgResume. 1: the client's picture stands, and only what changed since follows; 0: the whole picture follows
+	MsgLanes        = 67 // the first message on a direct connection: the numbers of the lanes the server has taken up (see lanes.go), one byte each
+	MsgAudioAAC     = 63 // sound as AAC: one or more frames, each with its ADTS header (see internal/aac). Stereo at the rate MsgAudioFmt gave
 )
 
 // Client -> server
@@ -68,6 +72,9 @@ const (
 	MsgSleep         = 58 // u8: 1 stops the server sending this client the screen (a tab nobody is looking at), 0 starts it again with a whole picture
 	MsgRefresh       = 59 // send the whole picture again, start video afresh and forget what the client was told to keep
 	MsgRecordGet     = 60 // ask for the server's record of how it has been doing
+	MsgResume        = 64 // token (16 bytes), frame u32: the client still has the picture of an earlier connection, up to that frame (see internal/resume)
+	MsgBye           = 65 // the client is closing this connection on purpose and will not be back for its picture
+	MsgKeepUp        = 66 // u8: the most frames a second the client can show just now, when that is fewer than it asked for; 0 when it can keep up again
 )
 
 // Things the client can ask the server to do that cannot be done by sending
@@ -93,16 +100,21 @@ const (
 
 // What a server says it can do, in MsgFeatures.
 const (
-	FeatSleep   = 1 // MsgSleep
-	FeatRefresh = 2 // MsgRefresh
-	FeatRecord  = 4 // MsgRecordGet
+	FeatSleep   = 1  // MsgSleep
+	FeatRefresh = 2  // MsgRefresh
+	FeatRecord  = 4  // MsgRecordGet
+	FeatResume  = 8  // MsgSession and MsgResume
+	FeatLanes   = 16 // a direct connection may carry several lanes (see proto.Conn.AddLane)
 )
 
 // What a client says it understands, in the tenth byte of MsgSettings.
 const (
-	CanPlaceVideo = 1 // video that covers only part of the picture (flag 4 of MsgVideo)
-	CanMove       = 2 // MsgMove
-	CanCache      = 4 // MsgRectStore, MsgRectUse and MsgCacheDrop
+	CanPlaceVideo = 1  // video that covers only part of the picture (flag 4 of MsgVideo)
+	CanMove       = 2  // MsgMove
+	CanCache      = 4  // MsgRectStore, MsgRectUse and MsgCacheDrop
+	CanResume     = 8  // MsgResume: it keeps its picture when a connection drops
+	CanAAC        = 16 // MsgAudioAAC: it can decode AAC sound
+	CanLanes      = 32 // it opens lanes on a direct connection
 )
 
 // Video codecs. The values are also bit positions in the settings message.
@@ -120,6 +132,14 @@ type Conn struct {
 	w    *bufio.Writer
 	sent atomic.Int64
 	got  atomic.Int64
+
+	// Other ways across for some kinds of message (see lanes.go).
+	lanes   [laneCount]*lane
+	inbox   chan inMsg
+	reading sync.Once
+	quit    chan struct{}
+	quitOne sync.Once
+	dead    error
 }
 
 // Received is how many bytes of messages have arrived.
@@ -141,6 +161,10 @@ func (c *Conn) Send(t byte, flush bool, parts ...[]byte) error {
 	var hdr [5]byte
 	hdr[0] = t
 	binary.LittleEndian.PutUint32(hdr[1:], uint32(n))
+	if l := c.lanes[LaneOf(t)]; l != nil && l.send.Load() {
+		c.sent.Add(int64(n) + 5)
+		return l.write(hdr[:], parts)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sent.Add(int64(n) + 5)
@@ -159,9 +183,17 @@ func (c *Conn) Send(t byte, flush bool, parts ...[]byte) error {
 	return nil
 }
 
+// Read returns the next message. One goroutine at a time.
 func (c *Conn) Read() (byte, []byte, error) {
+	if c.inbox == nil {
+		return c.readFrom(c.r)
+	}
+	return c.readLanes()
+}
+
+func (c *Conn) readFrom(r io.Reader) (byte, []byte, error) {
 	var hdr [5]byte
-	if _, err := io.ReadFull(c.r, hdr[:]); err != nil {
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
 	n := binary.LittleEndian.Uint32(hdr[1:])
@@ -169,11 +201,21 @@ func (c *Conn) Read() (byte, []byte, error) {
 		return 0, nil, errors.New("message too large")
 	}
 	buf := make([]byte, n)
-	if _, err := io.ReadFull(c.r, buf); err != nil {
+	if _, err := io.ReadFull(r, buf); err != nil {
 		return 0, nil, err
 	}
 	c.got.Add(int64(n) + 5)
 	return hdr[0], buf, nil
 }
 
-func (c *Conn) Close() error { return c.nc.Close() }
+func (c *Conn) Close() error {
+	if c.quit != nil {
+		c.quitOne.Do(func() { close(c.quit) })
+	}
+	for _, l := range c.lanes {
+		if l != nil {
+			l.rw.Close()
+		}
+	}
+	return c.nc.Close()
+}

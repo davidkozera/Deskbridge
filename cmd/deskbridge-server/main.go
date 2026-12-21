@@ -24,11 +24,15 @@ import (
 	"time"
 	"unsafe"
 
+	"deskbridge/internal/aac"
+	"deskbridge/internal/direct"
 	"deskbridge/internal/guard"
+	"deskbridge/internal/mf"
 	"deskbridge/internal/motion"
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/recorder"
+	"deskbridge/internal/resume"
 	"deskbridge/internal/tilecache"
 	"deskbridge/internal/wake"
 	"deskbridge/internal/winclip"
@@ -104,15 +108,22 @@ type session struct {
 	codecs      atomic.Uint32 // which video codecs the client can decode
 	restart     atomic.Bool   // the client asked for a fresh video stream
 	fastCapture atomic.Bool
-	can         atomic.Uint32  // what the client understands beyond the basics (the proto.Can values)
-	asleep      atomic.Bool    // the client asked not to be sent the screen for now (nobody is looking at its tab)
-	refresh     atomic.Bool    // the client asked for the whole picture again
-	beat        recorder.Stall // the screen loop says it is alive (see vitals.go)
-	tag         string         // what this connection is called in the record: c1, c2...
-	monitor     atomic.Int32   // which display to show; -1 for all of them
-	heard       atomic.Int64   // when anything last arrived from the client
-	pinged      atomic.Bool    // the client sends pings, so silence means it is gone
-	update      updateReceiver // used only by the input goroutine
+	can         atomic.Uint32              // what the client understands beyond the basics (the proto.Can values)
+	asleep      atomic.Bool                // the client asked not to be sent the screen for now (nobody is looking at its tab)
+	refresh     atomic.Bool                // the client asked for the whole picture again
+	beat        recorder.Stall             // the screen loop says it is alive (see vitals.go)
+	tag         string                     // what this connection is called in the record: c1, c2...
+	toldPower   atomic.Int32               // the battery limit the client was last told of (see vitals.go)
+	road        *direct.Stats              // on a direct connection, how its packets are faring
+	token       resume.Token               // what the client comes back with if the connection drops (see internal/resume)
+	ask         atomic.Pointer[resume.Ask] // it has come back, and asks to carry on from an earlier connection's picture
+	bye         atomic.Bool                // it closed the connection on purpose
+	settled     atomic.Bool                // its settings have arrived
+	keepUp      atomic.Int32               // the most frames a second it says it can show just now; 0 for no such limit
+	monitor     atomic.Int32               // which display to show; -1 for all of them
+	heard       atomic.Int64               // when anything last arrived from the client
+	pinged      atomic.Bool                // the client sends pings, so silence means it is gone
+	update      updateReceiver             // used only by the input goroutine
 	done        chan struct{}
 	once        sync.Once
 
@@ -254,6 +265,7 @@ func powerLoop() {
 			pSetThreadExecutionState.Call(want)
 			last = want
 		}
+		readPower()
 		time.Sleep(time.Second)
 	}
 }
@@ -326,6 +338,17 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	}
 	s := &session{c: proto.NewConn(tc), done: make(chan struct{}), remote: hostOf(remote), began: time.Now()}
 	s.tag = fmt.Sprintf("c%d", sessionCount.Add(1))
+	s.token = resume.NewToken()
+	// A direct connection across the internet can carry lanes (see
+	// proto's lanes.go): take up the ones the client opened, before
+	// anything else is sent.
+	if direct.HasLanes(nc) {
+		ids := direct.TakeLanes(s.c, nc)
+		if st, ok := nc.(interface{ Stats() *direct.Stats }); ok {
+			s.road = st.Stats()
+		}
+		s.note("a direct connection, with %d lanes beside the main stream", len(ids))
+	}
 	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 	s.fps.Store(int32(*flagFPS))
 	s.quality.Store(int32(*flagQuality))
@@ -338,7 +361,8 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	addSession(s)
 	log.Printf("%s: connected", remote)
 	s.note("connected")
-	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord})
+	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes})
+	s.c.Send(proto.MsgSession, false, s.token[:])
 	s.c.Send(proto.MsgRelayInfo, true, relayInfo())
 	s.c.Send(proto.MsgWakeInfo, true, wake.Encode(wake.LocalAddresses()))
 
@@ -605,6 +629,7 @@ func inputLoop(s *session, peer clipPeer) {
 			} else {
 				s.can.Store(0)
 			}
+			s.settled.Store(true)
 			if len(p) >= 7 {
 				s.videoOn.Store(p[5] != 0)
 				s.codecs.Store(uint32(p[6]))
@@ -659,6 +684,21 @@ func inputLoop(s *session, peer clipPeer) {
 		case proto.MsgSleep:
 			if len(p) >= 1 {
 				s.asleep.Store(p[0] != 0)
+			}
+		case proto.MsgResume:
+			if a, ok := resume.DecodeAsk(p); ok {
+				s.ask.Store(&a)
+			}
+		case proto.MsgBye:
+			s.bye.Store(true)
+		case proto.MsgKeepUp:
+			if len(p) >= 1 {
+				s.keepUp.Store(int32(p[0]))
+				if p[0] > 0 {
+					s.note("the client says it can show no more than %d frames a second just now", p[0])
+				} else {
+					s.note("the client says it can keep up again")
+				}
 			}
 		case proto.MsgRefresh:
 			s.refresh.Store(true)
@@ -804,6 +844,25 @@ func videoLoop(s *session) {
 	signs := vitals{at: time.Now(), mode: "tiles"} // for the record (see vitals.go)
 	slept := false                                 // the client has been told this connection is asleep
 	var blockedSince time.Time                     // since when frames have been waiting for an acknowledgement
+	frames := uint32(0)                            // how many frames the client has been sent
+	var stamps resume.Stamps                       // which of them last changed each tile (see internal/resume)
+	// If the connection drops, what the client was showing is kept a
+	// while: a client that comes back is then sent only what it missed.
+	showing.Store(s.token, true)
+	defer func() {
+		if prev != nil && !slept && !s.bye.Load() && s.can.Load()&proto.CanResume != 0 && len(prev) == c.w*c.h*4 {
+			vid.markForRedraw(prev, c.w) // what video drew is not exact: it goes again
+			parked.Park(&resume.Parked{Token: s.token, Pix: prev, X: c.x, Y: c.y, W: c.w, H: c.h, Stamps: stamps, Frames: frames})
+			s.note("its picture is kept for a while in case the client comes back")
+		}
+		showing.Delete(s.token)
+	}()
+	// A client says straight away how it wants things (and, if it is
+	// coming back, that it is): give that a moment to arrive before the
+	// first picture is made.
+	for i := 0; i < 40 && !s.settled.Load() && !s.closed(); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	for !s.closed() {
 		s.beat.Beat()
@@ -853,7 +912,17 @@ func videoLoop(s *session) {
 				cache = nil
 			}
 		}
-		interval := time.Second / time.Duration(min(max(s.fps.Load(), 1), 120))
+		// As many frames a second as the client asked for, unless it has
+		// said it cannot show that many just now, or this PC is running
+		// on its battery (see vitals.go).
+		rate := min(max(s.fps.Load(), 1), 120)
+		if can := s.keepUp.Load(); can > 0 {
+			rate = min(rate, max(can, 5))
+		}
+		if limit := batteryLimit(s); limit > 0 {
+			rate = min(rate, limit)
+		}
+		interval := time.Second / time.Duration(rate)
 		// Two frames on their way at once, or a few more when the round
 		// trip is long.
 		if s.pending.Load() >= s.link.Window(interval) {
@@ -943,6 +1012,29 @@ func videoLoop(s *session) {
 			}
 			s.device.Store(&device)
 			s.c.Send(proto.MsgModes, false, describeModes(device, c.w, c.h))
+			stamps = resume.Stamps{}
+			stamps.Size(c.w, c.h, tile)
+			// A client that has come back still has its picture. If what
+			// it was showing was kept, carry on from that: mark what it
+			// missed, and the comparison below sends that and whatever
+			// has changed since, and nothing else.
+			if ask := s.ask.Swap(nil); ask != nil {
+				if p := takeParked(ask.Token); p.Fits(ask.Frame, c.x, c.y, c.w, c.h) {
+					missed, all := p.Stamps.Spoil(p.Pix, ask.Frame)
+					prev, recheck = p.Pix, true // (a recheck also keeps anything from being moved about in a picture not yet put right)
+					s.c.Send(proto.MsgResumed, true, []byte{1})
+					s.note("resumed: the client has frame %d of %d; %d of %d tiles to send again", ask.Frame, p.Frames, missed, all)
+				} else {
+					s.c.Send(proto.MsgResumed, true, []byte{0})
+					why := "its picture was no longer kept"
+					if p != nil {
+						why = fmt.Sprintf("what was kept does not fit: kept %dx%d at %d,%d up to frame %d; now %dx%d at %d,%d, and the client says it has frame %d",
+							p.W, p.H, p.X, p.Y, p.Frames, c.w, c.h, c.x, c.y, ask.Frame)
+					}
+					log.Printf("%s: came back, but %s; sending the whole picture", s.remote, why)
+					s.note("the client came back, but %s: sending it all", why)
+				}
+			}
 		}
 
 		ci := cursorInfo{size: uint32(unsafe.Sizeof(cursorInfo{}))}
@@ -1041,6 +1133,7 @@ func videoLoop(s *session) {
 			if s.c.Send(proto.MsgMove, false, m.Encode()) != nil {
 				return
 			}
+			stamps.Mark(m.To(), frames+1) // this frame changes where it moved things to
 			sentAny = true
 		}
 		signs.moves += len(moves)
@@ -1149,6 +1242,7 @@ func videoLoop(s *session) {
 				firstWrite = time.Now()
 			}
 			for i, r := range rects {
+				stamps.Mark(r, frames+1)
 				if tilecache.Send(cache, s.c, r, out[i]) != nil {
 					return
 				}
@@ -1163,6 +1257,7 @@ func videoLoop(s *session) {
 		if sentAny {
 			s.link.Sent(firstWrite, s.c.Sent()-before)
 			s.pending.Add(1)
+			frames++
 			if s.c.Send(proto.MsgFrameEnd, true) != nil {
 				return
 			}
@@ -1174,6 +1269,10 @@ func videoLoop(s *session) {
 			if cache != nil {
 				bytes, pieces := cache.Used()
 				extra = fmt.Sprintf("client keeps %d KB in %d pieces, %d reused so far saving %d KB", bytes>>10, pieces, cache.Hits, cache.Saved>>10)
+			}
+			if s.road != nil {
+				sent, lost, trip, window := s.road.Read()
+				extra += fmt.Sprintf("; direct path: %d packets sent, %d lost so far, round trip %d ms, %d KB allowed on the way", sent, lost, trip.Milliseconds(), window>>10)
 			}
 			signs.line(s, now, c.w, c.h, extra)
 		}
@@ -1259,6 +1358,10 @@ func audioLoop(s *session) {
 	}
 }
 
+// aacBroken is set if Windows' AAC encoder could not be started or failed:
+// sound is then sent as recorded for the rest of this run.
+var aacBroken atomic.Bool
+
 func captureAudio(s *session) error {
 	var enum, dev, client, capt uintptr
 	defer func() { release(capt); release(client); release(dev); release(enum) }()
@@ -1325,6 +1428,12 @@ func captureAudio(s *session) error {
 	}
 	frameBytes := channels * bits / 8
 	var out []byte
+	var enc *mf.AACEncoder
+	defer func() {
+		if enc != nil {
+			enc.Close()
+		}
+	}()
 	for !s.closed() {
 		time.Sleep(10 * time.Millisecond)
 		out = out[:0]
@@ -1350,10 +1459,40 @@ func captureAudio(s *session) error {
 				return err
 			}
 		}
-		if len(out) > 0 && s.audioOn.Load() {
-			if s.c.Send(proto.MsgAudio, true, out) != nil {
+		if len(out) == 0 || !s.audioOn.Load() {
+			continue
+		}
+		// As AAC, a tenth the size, for a client that can play it (see
+		// internal/aac); as recorded otherwise, or if the encoder fails.
+		if wantAAC := s.can.Load()&proto.CanAAC != 0 && aac.Supported(rate, 2) && !aacBroken.Load(); wantAAC != (enc != nil) {
+			if enc != nil {
+				enc.Close()
+				enc = nil
+				s.note("sound: being sent as recorded")
+			} else if e, err := mf.NewAACEncoder(rate); err != nil {
+				log.Printf("sound: AAC cannot be made here (%v); sending sound as recorded", err)
+				s.note("sound: AAC cannot be made here (%v); sending it as recorded", err)
+				aacBroken.Store(true)
+			} else {
+				enc = e
+				s.note("sound: being sent as AAC, %d kbit/s", aac.BitRate/1000)
+			}
+		}
+		if enc != nil {
+			frames, err := enc.Encode(out)
+			if err != nil {
+				log.Printf("sound: the AAC encoder stopped working (%v); sending sound as recorded", err)
+				s.note("repair: the AAC encoder stopped working (%v); sound is sent as recorded from now on", err)
+				aacBroken.Store(true)
+				continue
+			}
+			if len(frames) > 0 && s.c.Send(proto.MsgAudioAAC, true, frames) != nil {
 				return nil
 			}
+			continue
+		}
+		if s.c.Send(proto.MsgAudio, true, out) != nil {
+			return nil
 		}
 	}
 	return nil

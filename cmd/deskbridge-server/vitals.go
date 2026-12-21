@@ -24,14 +24,17 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"deskbridge/internal/proto"
 	"deskbridge/internal/recorder"
+	"deskbridge/internal/resume"
 )
 
 var sessionCount atomic.Int32
@@ -144,4 +147,104 @@ func releaseMemory() {
 		time.Sleep(2 * time.Second) // let what is being torn down finish
 		debug.FreeOSMemory()
 	}()
+}
+
+// showing holds the token of every connection whose screen loop is still
+// running: one that has ended may be a moment from putting its picture by.
+var showing sync.Map
+
+// parked holds the pictures of connections that dropped, for a minute or
+// two, in case their clients come back (see internal/resume).
+var parked = &resume.Lot{Freed: debug.FreeOSMemory}
+
+// takeParked hands over the picture kept under a token. The connection it
+// belonged to may not know yet that it is over (the client can notice a
+// dead link sooner than the server does, and be back first): if it is
+// still going it is ended, and given a moment to put its picture by.
+func takeParked(t resume.Token) *resume.Parked {
+	if p := parked.Take(t); p != nil {
+		return p
+	}
+	sessMu.Lock()
+	var old *session
+	for _, o := range sessions {
+		if o.token == t {
+			old = o
+		}
+	}
+	sessMu.Unlock()
+	if old != nil {
+		old.close()
+	} else if _, going := showing.Load(t); !going {
+		return nil // no such connection, now or lately
+	}
+	for i := 0; i < 150; i++ {
+		time.Sleep(10 * time.Millisecond)
+		if p := parked.Take(t); p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+// Running on the battery.
+//
+// A laptop serving its screen at sixty frames a second empties its battery
+// quickly. While this PC is on its battery, frames are limited to thirty
+// a second; with Windows' battery saver on, to fifteen. The client is told
+// when that starts and stops. A file called nobatterysaving.txt beside
+// the server switches this off.
+
+var (
+	pGetSystemPowerStatus = kernel32.NewProc("GetSystemPowerStatus")
+
+	powerLimit    atomic.Int32 // the most frames a second just now for the sake of the battery; 0 for no limit
+	powerChecked  time.Time    // used only by powerLoop's thread
+	batterySaving = sync.OnceValue(func() bool {
+		exe, _ := os.Executable()
+		_, err := os.Stat(filepath.Join(filepath.Dir(exe), "nobatterysaving.txt"))
+		return err != nil
+	})
+)
+
+// readPower looks, every few seconds, at whether the PC is on its battery.
+// Called from powerLoop.
+func readPower() {
+	if time.Since(powerChecked) < 5*time.Second {
+		return
+	}
+	powerChecked = time.Now()
+	var st struct {
+		acLine, batteryFlag, percent, saver byte
+		lifeTime, fullLifeTime              uint32
+	}
+	limit := int32(0)
+	if r, _, _ := pGetSystemPowerStatus.Call(uintptr(unsafe.Pointer(&st))); r != 0 && batterySaving() {
+		switch {
+		case st.acLine == 0 && st.saver == 1: // on the battery, and Windows is saving it
+			limit = 15
+		case st.acLine == 0: // on the battery
+			limit = 30
+		}
+	}
+	if old := powerLimit.Swap(limit); old != limit {
+		recorder.Note("power: frames limited to %d a second for the battery (0: no limit)", limit)
+	}
+}
+
+// batteryLimit is the most frames a second a connection should be sent
+// for the battery's sake, or 0. The client is told when it changes.
+func batteryLimit(s *session) int32 {
+	limit := powerLimit.Load()
+	if s.toldPower.Swap(limit) != limit {
+		switch {
+		case limit == 0:
+			tell(s, "The remote PC is plugged in again: frames are no longer limited.")
+		case limit <= 15:
+			tell(s, "The remote PC is on its battery with battery saver on: it is sending no more than 15 frames a second to make the battery last.")
+		default:
+			tell(s, "The remote PC is running on its battery: it is sending no more than 30 frames a second to make the battery last. (A file called nobatterysaving.txt beside the server on that PC switches this off.)")
+		}
+	}
+	return limit
 }

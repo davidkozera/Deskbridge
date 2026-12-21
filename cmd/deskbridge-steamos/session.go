@@ -34,6 +34,7 @@ import (
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/recorder"
+	"deskbridge/internal/resume"
 	"deskbridge/internal/tilecache"
 	"deskbridge/internal/update"
 	"deskbridge/internal/wake"
@@ -61,20 +62,26 @@ type session struct {
 	direct  atomic.Bool    // a direct connection is being arranged
 	tries   atomic.Int32   // how many have been asked for
 	pinged  atomic.Bool
-	began   time.Time     // what video frames' capture times are counted from
-	videoOn atomic.Bool   // the client wants motion sent as video
-	codecs  atomic.Uint32 // which video codecs it can decode
-	restart atomic.Bool   // it asked for a fresh video stream
-	can     atomic.Uint32 // what it understands beyond the basics (the proto.Can values)
-	asleep  atomic.Bool   // it asked not to be sent the screen for now (nobody is looking at its tab)
-	refresh atomic.Bool   // it asked for the whole picture again
-	tag     string        // what this connection is called in the record: c1, c2...
+	began   time.Time                  // what video frames' capture times are counted from
+	videoOn atomic.Bool                // the client wants motion sent as video
+	codecs  atomic.Uint32              // which video codecs it can decode
+	restart atomic.Bool                // it asked for a fresh video stream
+	can     atomic.Uint32              // what it understands beyond the basics (the proto.Can values)
+	asleep  atomic.Bool                // it asked not to be sent the screen for now (nobody is looking at its tab)
+	refresh atomic.Bool                // it asked for the whole picture again
+	tag     string                     // what this connection is called in the record: c1, c2...
+	road    *direct.Stats              // on a direct connection, how its packets are faring
+	token   resume.Token               // what the client comes back with if the connection drops (see internal/resume)
+	ask     atomic.Pointer[resume.Ask] // it has come back, and asks to carry on from an earlier connection's picture
+	bye     atomic.Bool                // it closed the connection on purpose
+	settled atomic.Bool                // its settings have arrived
+	keepUp  atomic.Int32               // the most frames a second it says it can show just now; 0 for no such limit
 
 	watchMu  sync.Mutex
 	watching bool // it counts among those the screen is being read for
 	gone     bool // it has finished: it never counts again
 
-	audio   chan []byte
+	audio   chan soundChunk
 	audioOn atomic.Bool
 
 	heldMu  sync.Mutex
@@ -84,6 +91,9 @@ type session struct {
 }
 
 func (s *session) closed() bool { return s.done.Load() }
+
+// takesAAC reports whether this client can play sound sent as AAC.
+func (s *session) takesAAC() bool { return s.can.Load()&proto.CanAAC != 0 }
 
 // note adds a line about this connection to the record (see
 // internal/recorder).
@@ -112,6 +122,44 @@ func (s *session) watch(on, final bool) {
 }
 
 var sessionCount atomic.Int32
+
+// takeParked hands over the picture kept under a token. The connection it
+// belonged to may not know yet that it is over (the client can notice a
+// dead link sooner than the server does, and be back first): if it is
+// still going it is ended, and given a moment to put its picture by.
+func takeParked(t resume.Token) *resume.Parked {
+	if p := parked.Take(t); p != nil {
+		return p
+	}
+	sessMu.Lock()
+	var old *session
+	for o := range sessions {
+		if o.token == t {
+			old = o
+		}
+	}
+	sessMu.Unlock()
+	if old != nil {
+		old.close()
+	} else if _, going := showing.Load(t); !going {
+		return nil // no such connection, now or lately
+	}
+	for i := 0; i < 150; i++ {
+		time.Sleep(10 * time.Millisecond)
+		if p := parked.Take(t); p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+// showing holds the token of every connection whose screen loop is still
+// running: one that has ended may be a moment from putting its picture by.
+var showing sync.Map
+
+// parked holds the pictures of connections that dropped, for a minute or
+// two, in case their clients come back (see internal/resume).
+var parked = &resume.Lot{Freed: debug.FreeOSMemory}
 
 func recordText() string {
 	return recorder.Text("Deskbridge server (Steam Deck)", proto.Version)
@@ -152,13 +200,24 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		serveMaintenance(c, tc, remote)
 		return
 	}
-	s := &session{c: c, nc: tc, remote: remote, audio: make(chan []byte, 64), keys: map[int]bool{}, buttons: map[int]bool{}}
+	s := &session{c: c, nc: tc, remote: remote, audio: make(chan soundChunk, 64), keys: map[int]bool{}, buttons: map[int]bool{}}
 	s.fps.Store(30)
 	s.quality.Store(75)
 	s.heard.Store(time.Now().UnixNano())
 	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 	s.began = time.Now()
 	s.tag = fmt.Sprintf("c%d", sessionCount.Add(1))
+	s.token = resume.NewToken()
+	// A direct connection across the internet can carry lanes (see
+	// proto's lanes.go): take up the ones the client opened, before
+	// anything else is sent.
+	if direct.HasLanes(nc) {
+		ids := direct.TakeLanes(c, nc)
+		if st, ok := nc.(interface{ Stats() *direct.Stats }); ok {
+			s.road = st.Stats()
+		}
+		s.note("a direct connection, with %d lanes beside the main stream", len(ids))
+	}
 
 	sessMu.Lock()
 	if len(sessions) >= maxClients {
@@ -190,7 +249,8 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	refreshFPS()
 
 	c.Send(proto.MsgNotice, false, notice(proto.NoticeVersion, versionShown))
-	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord})
+	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes})
+	c.Send(proto.MsgSession, false, s.token[:])
 	c.Send(proto.MsgRelayInfo, true, relayInfo())
 	// No addresses: a Steam Deck cannot be woken over the network. Saying
 	// so all the same tells the client that it can wake other PCs.
@@ -323,6 +383,18 @@ func (s *session) inputLoop() {
 			} else {
 				s.can.Store(0)
 			}
+			s.settled.Store(true)
+		case proto.MsgResume:
+			if a, ok := resume.DecodeAsk(p); ok {
+				s.ask.Store(&a)
+			}
+		case proto.MsgBye:
+			s.bye.Store(true)
+		case proto.MsgKeepUp:
+			if len(p) >= 1 {
+				s.keepUp.Store(int32(p[0]))
+				s.note("the client says the most frames a second it can show just now is %d (0: as many as it asked for)", p[0])
+			}
 		case proto.MsgVideoRestart:
 			s.restart.Store(true)
 			s.note("the client asked for a fresh video stream")
@@ -424,20 +496,32 @@ func (s *session) inputLoop() {
 }
 
 func (s *session) audioLoop() {
+	told := ""
 	for !s.closed() {
-		var chunk []byte
+		var chunk soundChunk
 		select {
 		case chunk = <-s.audio:
 		case <-time.After(time.Second):
 			continue
 		}
-		if chunk == nil {
+		if chunk.data == nil {
 			if s.c.Send(proto.MsgAudioFmt, true, binary.LittleEndian.AppendUint32(nil, 48000)) != nil {
 				return
 			}
 			continue
 		}
-		if s.audioOn.Load() && s.c.Send(proto.MsgAudio, true, chunk) != nil {
+		if !s.audioOn.Load() {
+			continue
+		}
+		t, how := byte(proto.MsgAudio), "as recorded"
+		if chunk.aac {
+			t, how = proto.MsgAudioAAC, "as AAC"
+		}
+		if how != told {
+			told = how
+			s.note("sound: being sent %s", how)
+		}
+		if s.c.Send(t, true, chunk.data) != nil {
 			return
 		}
 	}
@@ -465,8 +549,27 @@ func (s *session) videoLoop() {
 		scroll      proto.Scroll      // finds scrolling (see proto.Scroll)
 		slept       bool              // the client has been told this connection is asleep
 		signs       = vitals{at: time.Now(), sentAt: 0}
+		frames      uint32        // how many frames the client has been sent
+		stamps      resume.Stamps // which of them last changed each tile (see internal/resume)
 	)
 	defer vid.dropEncoder()
+	// If the connection drops, what the client was showing is kept a
+	// while: a client that comes back is then sent only what it missed.
+	showing.Store(s.token, true)
+	defer func() {
+		if prev != nil && !slept && !s.bye.Load() && s.can.Load()&proto.CanResume != 0 {
+			vid.markForRedraw(prev, pw) // what video drew is not exact: it goes again
+			parked.Park(&resume.Parked{Token: s.token, Pix: prev, W: pw, H: ph, Stamps: stamps, Frames: frames})
+			s.note("its picture is kept for a while in case the client comes back")
+		}
+		showing.Delete(s.token)
+	}()
+	// A client says straight away how it wants things (and, if it is
+	// coming back, that it is): give that a moment to arrive before the
+	// first picture is made.
+	for i := 0; i < 40 && !s.settled.Load() && !s.closed(); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
 	sem := make(chan struct{}, runtime.NumCPU())
 	for !s.closed() {
 		if s.pinged.Load() && time.Since(time.Unix(0, s.heard.Load())) > 15*time.Second {
@@ -517,7 +620,13 @@ func (s *session) videoLoop() {
 		if now := time.Now(); now.Sub(signs.at) >= time.Second {
 			signs.line(s, now, pw, ph, vid.pol.Active, cache)
 		}
-		interval := time.Second / time.Duration(min(max(s.fps.Load(), 1), 60))
+		// As many frames a second as the client asked for, unless it has
+		// said it cannot show that many just now.
+		rate := min(max(s.fps.Load(), 1), 60)
+		if can := s.keepUp.Load(); can > 0 {
+			rate = min(rate, max(can, 5))
+		}
+		interval := time.Second / time.Duration(rate)
 		if !more {
 			wait := 250 * time.Millisecond
 			if vid.owing() {
@@ -553,6 +662,7 @@ func (s *session) videoLoop() {
 						prev = nil
 					} else if sent {
 						s.pending.Add(1)
+						frames++
 						if s.c.Send(proto.MsgFrameEnd, true) != nil {
 							return
 						}
@@ -588,6 +698,29 @@ func (s *session) videoLoop() {
 			if s.c.Send(proto.MsgSize, false, size) != nil {
 				return
 			}
+			stamps = resume.Stamps{}
+			stamps.Size(f.w, f.h, tile)
+			// A client that has come back still has its picture. If what
+			// it was showing was kept, carry on from that: mark what it
+			// missed, and the comparison below sends that and whatever
+			// has changed since, and nothing else.
+			if ask := s.ask.Swap(nil); ask != nil {
+				if p := takeParked(ask.Token); p.Fits(ask.Frame, 0, 0, f.w, f.h) {
+					missed, all := p.Stamps.Spoil(p.Pix, ask.Frame)
+					prev = p.Pix
+					more = true // (so that nothing is moved about in a picture not yet put right)
+					s.c.Send(proto.MsgResumed, true, []byte{1})
+					s.note("resumed: the client has frame %d of %d; %d of %d tiles to send again", ask.Frame, p.Frames, missed, all)
+				} else {
+					s.c.Send(proto.MsgResumed, true, []byte{0})
+					why := "its picture was no longer kept"
+					if p != nil {
+						why = fmt.Sprintf("what was kept does not fit: kept %dx%d up to frame %d; now %dx%d, and the client says it has frame %d", p.W, p.H, p.Frames, f.w, f.h, ask.Frame)
+					}
+					log.Printf("%s: came back, but %s; sending the whole picture", s.remote, why)
+					s.note("the client came back, but %s: sending it all", why)
+				}
+			}
 		}
 		// Where the screen capture said what changed between the frame
 		// the client has and this one, only those places are compared.
@@ -620,6 +753,9 @@ func (s *session) videoLoop() {
 			}
 		}
 		signs.moves += len(moves)
+		for _, m := range moves {
+			stamps.Mark(m.To(), frames+1) // this frame changes where it moved things to
+		}
 		// Tiles or video? (See video.go.) With video, only the part of
 		// the screen that is moving goes as video; what changed outside
 		// it follows the ordinary way in the same frame.
@@ -728,6 +864,9 @@ func (s *session) videoLoop() {
 		if wrote.IsZero() {
 			wrote = time.Now()
 		}
+		for _, r := range rects {
+			stamps.Mark(r, frames+1)
+		}
 		for i, r := range rects {
 			if tilecache.Send(cache, s.c, r, out[i]) != nil {
 				return
@@ -743,6 +882,7 @@ func (s *session) videoLoop() {
 		s.link.Sent(wrote, s.c.Sent()-before)
 		s.pending.Add(1)
 		lastSent = time.Now()
+		frames++
 		if s.c.Send(proto.MsgFrameEnd, true) != nil {
 			return
 		}
@@ -777,6 +917,10 @@ func (v *vitals) line(s *session, now time.Time, w, h int, video bool, cache *ti
 		if cache != nil {
 			bytes, pieces := cache.Used()
 			text += fmt.Sprintf("; client keeps %d KB in %d pieces, %d reused so far saving %d KB", bytes>>10, pieces, cache.Hits, cache.Saved>>10)
+		}
+		if s.road != nil {
+			sent, lost, trip, window := s.road.Read()
+			text += fmt.Sprintf("; direct path: %d packets sent, %d lost so far, round trip %d ms, %d KB allowed on the way", sent, lost, trip.Milliseconds(), window>>10)
 		}
 		s.note("%s", text)
 		v.quiet = 0

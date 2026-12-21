@@ -65,18 +65,21 @@ func TestLiveNew(t *testing.T) {
 			t.Fatalf("drawing %v: %v", r, err)
 		}
 	}
+	in := readInto(c)
 	// pump handles what arrives until done says so or the time is up.
 	pump := func(limit time.Duration, done func() bool) {
 		deadline := time.Now().Add(limit)
 		for time.Now().Before(deadline) && !done() {
-			tc.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-			typ, p, err := c.Read()
-			if err != nil {
-				if ne, ok := err.(net.Error); ok && ne.Timeout() {
-					continue
-				}
-				t.Fatal("the connection ended:", err)
+			var m liveMsg
+			select {
+			case m = <-in:
+			case <-time.After(100 * time.Millisecond):
+				continue
 			}
+			if m.err != nil {
+				t.Fatal("the connection ended:", m.err)
+			}
+			typ, p := m.typ, m.p
 			switch typ {
 			case proto.MsgSize:
 				w, h = int(binary.LittleEndian.Uint32(p)), int(binary.LittleEndian.Uint32(p[4:]))

@@ -90,6 +90,10 @@ func recordTick() {
 			route = "internet, relay"
 		}
 		front = fmt.Sprintf("front %q %dx%d (%s, %d kbit/s, %d ms)", l.name, w, h, route, l.linkKbit.Load(), l.linkMs.Load())
+		if l.road != nil {
+			sent, lost, trip, _ := l.road.Read()
+			front += fmt.Sprintf(" [direct path: %d packets sent, %d lost so far, round trip %d ms]", sent, lost, trip.Milliseconds())
+		}
 	}
 	recorder.Note("vitals %s: %d frames shown (%d video), %d areas (%d from kept), %d moves, %d KB received, %d video frames waiting; %d tabs connected, %d asleep; %s",
 		front, now.shown-was.shown, now.video-was.video, now.areas-was.areas, now.reused-was.reused, now.moves-was.moves,
@@ -118,6 +122,7 @@ func saveDiagnostics() {
 		gpuDraw.Load(), gpuEncode.Load(), sleepTabs.Load(), lipSync.Load())
 	fmt.Fprintf(&head, "Decoders here: H.265 %v, H.264 %v; decoding on the graphics card given up: %v\r\n",
 		videoCaps.Load()&proto.CodecHEVC != 0, videoCaps.Load()&proto.CodecH264 != 0, gpuBroken.Load())
+	fmt.Fprintf(&head, "Sound as AAC: can be played here %v, given up %v, switched off in the settings file %v\r\n", aacOK.Load(), aacBroken.Load(), rawSound.Load())
 	fmt.Fprintf(&head, "Window: %d dpi, full screen %v\r\n", dpi, fullscreen)
 	type asked struct {
 		name string
