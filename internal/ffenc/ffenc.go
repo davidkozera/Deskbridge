@@ -171,6 +171,7 @@ func Start(kind Kind, w, h, fps, bitrate int) (*Encoder, error) {
 		os.RemoveAll(dir)
 		return nil, err
 	}
+	yield(e.cmd) // other programs go first (see nice_linux.go)
 	go func() { e.cmd.Wait(); close(e.exited) }()
 	return e, nil
 }

@@ -108,19 +108,49 @@ func sleepTick() {
 		return
 	}
 	now := time.Now()
+	// With the window minimised nobody is looking at the tab in front
+	// either: its picture sleeps too (its sound carries on).
+	minimised := false
+	if r, _, _ := pIsIconic.Call(hMain); r != 0 {
+		minimised = true
+		if minimisedAt.IsZero() {
+			minimisedAt = now
+		}
+	} else {
+		minimisedAt = time.Time{}
+	}
 	for _, tb := range tabs {
 		l := tb.l
-		if l == nil || tb == active || l.features.Load()&proto.FeatSleep == 0 {
+		if l == nil || l.features.Load()&proto.FeatSleep == 0 {
 			continue
 		}
 		behind := time.Unix(0, l.behindAt.Load())
+		if tb == active {
+			if !minimised {
+				continue
+			}
+			behind = minimisedAt
+		}
 		l.sleepMu.Lock()
 		if !l.wantSleep && now.Sub(behind) >= sleepAfter && !busy(l) {
 			l.wantSleep = true
 			sendSurely(l, proto.MsgSleep, []byte{1})
-			recorder.Note("tab %q: asked its server to sleep", l.name)
+			recorder.Note("tab %q: asked its server to sleep (window minimised: %v)", l.name, tb == active)
 		}
 		l.sleepMu.Unlock()
+	}
+}
+
+var (
+	pIsIconic   = user32.NewProc("IsIconic")
+	minimisedAt time.Time // UI thread: since when the window has been minimised
+)
+
+// wakeFront wakes the tab in front, if its picture was put to sleep while
+// the window was minimised. UI thread.
+func wakeFront() {
+	if active != nil && active.l != nil && wakeLink(active.l) {
+		pInvalidateRect.Call(hView, 0, 0)
 	}
 }
 
@@ -133,11 +163,11 @@ func busy(l *link) bool { return updating }
 // front: its picture is put back as it was when it went to sleep, and its
 // server is asked to start sending again (it begins with the whole
 // picture). UI thread.
-func wakeLink(l *link) {
+func wakeLink(l *link) bool {
 	l.sleepMu.Lock()
 	defer l.sleepMu.Unlock()
 	if !l.wantSleep {
-		return
+		return false
 	}
 	l.wantSleep = false
 	if p := l.away; p != nil {
@@ -155,6 +185,7 @@ func wakeLink(l *link) {
 	}
 	l.asleep.Store(false)
 	sendSurely(l, proto.MsgSleep, []byte{0})
+	return true
 }
 
 // wakeAll wakes every connection: for when sleeping is switched off.

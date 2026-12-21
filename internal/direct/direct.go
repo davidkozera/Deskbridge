@@ -51,6 +51,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/qlogwriter"
 )
 
 // Servers are the public STUN servers asked, in turn, until one answers.
@@ -64,8 +65,9 @@ const (
 )
 
 // config is how the QUIC connection is set up, the same at both ends.
-func config() *quic.Config {
+func config(stats *Stats) *quic.Config {
 	return &quic.Config{
+		Tracer:               func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace { return stats },
 		HandshakeIdleTimeout: 6 * time.Second,
 		MaxIdleTimeout:       30 * time.Second,
 		// A packet every few seconds keeps the routers' doors open.
@@ -207,10 +209,11 @@ func DecodeOffer(b []byte) (Offer, error) {
 type Host struct {
 	Offer Offer
 
-	sock *Socket
-	tr   *quic.Transport
-	ln   *quic.Listener
-	once sync.Once
+	sock  *Socket
+	tr    *quic.Transport
+	ln    *quic.Listener
+	once  sync.Once
+	stats *Stats
 }
 
 // NewHost opens the server's end: a socket, its addresses, and a listener
@@ -229,13 +232,13 @@ func NewHost(ctx context.Context) (*Host, error) {
 		sock.Conn.Close()
 		return nil, err
 	}
-	h := &Host{sock: sock, tr: &quic.Transport{Conn: sock.Conn}}
+	h := &Host{sock: sock, tr: &quic.Transport{Conn: sock.Conn}, stats: &Stats{}}
 	h.Offer = Offer{Addrs: sock.Addrs, Cert: hash}
 	if _, err := rand.Read(h.Offer.Token[:]); err != nil {
 		sock.Conn.Close()
 		return nil, err
 	}
-	h.ln, err = h.tr.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13}, config())
+	h.ln, err = h.tr.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13}, config(h.stats))
 	if err != nil {
 		h.tr.Close()
 		sock.Conn.Close()
@@ -307,7 +310,7 @@ func (h *Host) admit(ctx context.Context, qc *quic.Conn) (*Conn, error) {
 	if subtle.ConstantTimeCompare(token[:], h.Offer.Token[:]) != 1 {
 		return nil, errors.New("wrong token")
 	}
-	return &Conn{Stream: stream, qc: qc}, nil
+	return &Conn{Stream: stream, qc: qc, stats: h.stats}, nil
 }
 
 // Close shuts the server's end.
@@ -327,6 +330,7 @@ func (h *Host) Close() {
 // address answers before ctx ends.
 func Dial(ctx context.Context, sock *Socket, offer Offer) (net.Conn, error) {
 	tr := &quic.Transport{Conn: sock.Conn}
+	stats := &Stats{}
 	closeAll := func() {
 		tr.Close()
 		sock.Conn.Close()
@@ -351,7 +355,7 @@ func Dial(ctx context.Context, sock *Socket, offer Offer) (net.Conn, error) {
 	results := make(chan result, len(offer.Addrs))
 	for _, a := range offer.Addrs {
 		go func() {
-			qc, err := tr.Dial(ctx, net.UDPAddrFromAddrPort(a), tlsConf, config())
+			qc, err := tr.Dial(ctx, net.UDPAddrFromAddrPort(a), tlsConf, config(stats))
 			results <- result{qc, err}
 		}()
 	}
@@ -385,7 +389,7 @@ func Dial(ctx context.Context, sock *Socket, offer Offer) (net.Conn, error) {
 		closeAll()
 		return nil, err
 	}
-	return &Conn{Stream: stream, qc: won, onClose: closeAll}, nil
+	return &Conn{Stream: stream, qc: won, onClose: closeAll, stats: stats}, nil
 }
 
 // ---------- the connection ----------
@@ -396,6 +400,55 @@ type Conn struct {
 	qc      *quic.Conn
 	onClose func()
 	once    sync.Once
+	stats   *Stats
+}
+
+// Stats says how the connection under the stream has been doing.
+func (c *Conn) Stats() *Stats { return c.stats }
+
+// OpenLane opens another stream to the same peer, side by side with the
+// first (see proto's lanes.go), telling the peer its number. Streams of
+// one connection share its encryption and belong to whoever proved
+// themselves on the first: nothing more is needed to trust one.
+func (c *Conn) OpenLane(id byte) (io.ReadWriteCloser, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := c.qc.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := st.Write([]byte{id}); err != nil {
+		st.CancelRead(0)
+		st.Close()
+		return nil, err
+	}
+	return laneStream{st}, nil
+}
+
+// AcceptLane waits for a stream the peer opened with OpenLane and returns
+// it with its number.
+func (c *Conn) AcceptLane(ctx context.Context) (byte, io.ReadWriteCloser, error) {
+	st, err := c.qc.AcceptStream(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	var id [1]byte
+	st.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(st, id[:]); err != nil {
+		st.CancelRead(0)
+		st.Close()
+		return 0, nil, err
+	}
+	st.SetReadDeadline(time.Time{})
+	return id[0], laneStream{st}, nil
+}
+
+// laneStream closes both directions of a stream at once.
+type laneStream struct{ *quic.Stream }
+
+func (l laneStream) Close() error {
+	l.Stream.CancelRead(0)
+	return l.Stream.Close()
 }
 
 func (c *Conn) LocalAddr() net.Addr  { return c.qc.LocalAddr() }

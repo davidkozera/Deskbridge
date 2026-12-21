@@ -138,6 +138,19 @@ INTERNET
   the same as modern web browsers use), which recovers from a lost
   packet sooner than the relay's path does.
 
+  From 1.14.0-alpha.12 the direct path carries four streams side by
+  side where there was one: the picture (and the keyboard and mouse,
+  going the other way); sound; the small things that should never wait
+  (the pointer, the "are you there?" that keeps the connection alive);
+  and copy and paste, files above all. Each keeps its own order and
+  none waits for another, so a lost packet of picture no longer makes
+  the sound stutter, and a large file being copied no longer stands in
+  the picture's way. Changing over from the relay to the direct path
+  also no longer sends the screen again: it carries on from the picture
+  you have. The local network and the relay still use one stream. "Save
+  diagnostics" (see TROUBLESHOOTING) now records how many packets a
+  direct path has sent and how many it lost.
+
   Speed: away from home, the limit is usually the upload speed of the
   remote PC's internet connection, which is far below a local network.
   The server measures what the connection carries and fits the picture
@@ -368,6 +381,40 @@ USING THE CLIENT
     them, and lips match voices.
   - This applies only while video is playing. Ordinary work (typing,
     the pointer, windows) is shown the moment it arrives, as before.
+
+  When a connection drops (1.14.0-alpha.12, with a server that has it
+  too): the tab keeps showing the picture it had, with "Reconnecting..."
+  across it, where it used to go black. When the connection is back the
+  remote PC sends only what you missed and what has changed since, not
+  the whole screen again, so on a slow link the picture is right at once
+  instead of filling in over several seconds. The remote PC keeps its
+  side of this for a minute and a half after a connection drops (and not
+  at all when you disconnect or close the tab yourself); after that, or
+  if it restarted, it sends everything as before.
+
+  Sound (1.14.0-alpha.12) crosses as AAC, the compression music and
+  film sound use, at 160 kbit/s. It used to cross exactly as recorded,
+  at 1,500 kbit/s, which over the internet could be more than the
+  picture needed. Windows does the encoding and decoding itself; a
+  Steam Deck encodes with ffmpeg. If either end cannot, or it fails,
+  sound is sent as recorded, as before, and "Save diagnostics" says so.
+  To have it sent as recorded always, close the client, open
+  %APPDATA%\Deskbridge\client.txt in Notepad and set "rawsound=1".
+
+  Keeping pace, without being asked (1.14.0-alpha.12):
+  - If this PC cannot decode and draw video frames as fast as they
+    come, it tells the remote PC how many a second it can manage and is
+    sent no more than that. Fewer frames on time look better than more
+    frames late. The limit lifts by itself.
+  - A Windows remote PC running on its battery sends no more than 30
+    frames a second (15 with Windows' battery saver on), and says so in
+    the pane. A file called nobatterysaving.txt beside the server on
+    that PC switches this off.
+  - With the client's window minimised, the tab in front lets its
+    picture sleep after twenty seconds, as tabs behind it do. Its sound
+    carries on. Restoring the window wakes it.
+  - A Steam Deck's encoders step back for whatever else wants the
+    processor, so the game being played comes first.
 
   Tabs you are not looking at. A connection behind another tab used to
   be kept ticking over at a couple of frames a second, with its whole

@@ -14,6 +14,8 @@ package main
 
 import (
 	"context"
+	"deskbridge/internal/recorder"
+	"io"
 	"time"
 
 	"deskbridge/internal/direct"
@@ -94,6 +96,17 @@ func tryDirect(tb *tab) {
 		if err != nil {
 			return
 		}
+		// Lanes beside the main stream, for a server that takes them up
+		// (see proto's lanes.go): opened now, joined once the password
+		// has been given.
+		var lanes map[byte]io.ReadWriteCloser
+		if old.features.Load()&proto.FeatLanes != 0 {
+			if lanes, err = direct.OpenLanes(conn); err != nil {
+				recorder.Note("tab %q: the direct connection would not open lanes (%v); staying on the relay", t.name, err)
+				conn.Close()
+				return
+			}
+		}
 		conn.SetDeadline(time.Now().Add(10 * time.Second))
 		tc, err := proto.ClientHandshake(conn, proto.DeriveKey(t.password))
 		if err != nil {
@@ -101,8 +114,21 @@ func tryDirect(tb *tab) {
 			return
 		}
 		conn.SetDeadline(time.Time{})
-		l := newLink(id, proto.NewConn(tc), t.name)
+		pc := proto.NewConn(tc)
+		if lanes != nil {
+			if err := direct.JoinLanes(pc, lanes, 5*time.Second); err != nil {
+				recorder.Note("tab %q: %v; staying on the relay", t.name, err)
+				pc.Close()
+				conn.Close()
+				return
+			}
+		}
+		l := newLink(id, pc, t.name)
 		l.direct = true
+		if st, ok := conn.(interface{ Stats() *direct.Stats }); ok {
+			l.road = st.Stats()
+		}
+		recorder.Note("tab %q: a direct connection is ready, with %d lanes beside the main stream", t.name, len(pc.Lanes()))
 		select {
 		case directResults <- &directResult{tab: tabID, from: old.id, l: l}:
 			pPostMessage.Call(hMain, wmDirect, 0, 0)
@@ -131,9 +157,19 @@ func directReady() {
 		hadControl := old.inControl.Load()
 		// The picture stays up while the new connection sends its first:
 		// it starts with the old one's.
+		// And the server is asked to carry on from it (see resume.go), so
+		// that changing over does not mean sending the screen again. How
+		// far the old connection got is noted before its picture is
+		// copied: anything it draws after that is sent again.
+		got := old.frames.Load()
 		old.fbMu.RLock()
 		if old.fb != nil {
-			res.l.fb, res.l.fbW, res.l.fbH = append([]byte(nil), old.fb...), old.fbW, old.fbH
+			fb := append([]byte(nil), old.fb...)
+			if tok := old.token.Load(); tok != nil {
+				tb.held = &heldPicture{fb: fb, w: old.fbW, h: old.fbH, token: *tok, frame: got, at: time.Now()}
+			} else {
+				res.l.fb, res.l.fbW, res.l.fbH = fb, old.fbW, old.fbH
+			}
 		}
 		old.fbMu.RUnlock()
 		// Let the old one go without the tab noticing (as closing a tab

@@ -22,11 +22,13 @@ import (
 	"time"
 	"unsafe"
 
+	"deskbridge/internal/direct"
 	"deskbridge/internal/mf"
 	"deskbridge/internal/motion"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/recorder"
 	"deskbridge/internal/relay"
+	"deskbridge/internal/resume"
 	"deskbridge/internal/tilecache"
 	"deskbridge/internal/update"
 	"deskbridge/internal/wake"
@@ -284,8 +286,13 @@ type link struct {
 
 	peer *winclip.Peer // this connection's side of clipboard sharing; nil if unavailable
 
-	features atomic.Uint32 // what the server says it can do (the proto.Feat values)
-	record   chan []byte   // the server's record, when asked for (see record.go)
+	features    atomic.Uint32                // what the server says it can do (the proto.Feat values)
+	frameMicros atomic.Int64                 // how long a video frame takes to decode and draw here, smoothed, in microseconds
+	keepUpSent  int32                        // UI thread: the limit on frames a second last sent to the server (see keepUpTick)
+	road        *direct.Stats                // on a direct connection, how its packets are faring
+	token       atomic.Pointer[resume.Token] // what to come back with if this connection drops (see resume.go)
+	frames      atomic.Uint32                // how many frames have arrived in full
+	record      chan []byte                  // the server's record, when asked for (see record.go)
 
 	// Sleeping, for a connection behind another tab (see sleep.go).
 	behindAt  atomic.Int64 // when it was last in front, or was made (UnixNano)
@@ -527,6 +534,7 @@ func main() {
 			}
 		}
 		videoCaps.Store(caps)
+		aacOK.Store(mf.CanDecodeAAC()) // and sound as AAC (see internal/aac)
 		capsKnown.Store(true)
 		pPostMessage.Call(hMain, wmVideoCaps, 0, 0)
 	}()
@@ -889,9 +897,12 @@ func setStatus(s string) { setText(hStatus, s) }
 // connection that is not in front is asked for much less: a couple of
 // frames a second to keep its picture current, no sound and no video.
 func settingsPayload(o options, front bool) []byte {
-	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache}
+	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache | proto.CanResume}
 	if gpuEncode.Load() {
 		b[8] = 1 // experimental: keep video on the server's graphics card
+	}
+	if aacOK.Load() && !aacBroken.Load() && !rawSound.Load() {
+		b[9] |= proto.CanAAC // sound may come compressed
 	}
 	if !gpuDraw.Load() {
 		// Video may cover just the part of the screen that is moving.
@@ -1012,6 +1023,7 @@ func saveSettings() {
 		"gpudraw=" + b(gpuDraw.Load()),
 		"gpuencode=" + b(gpuEncode.Load()),
 		"sleeptabs=" + b(sleepTabs.Load()),
+		"rawsound=" + b(rawSound.Load()),
 		"baroffset=" + strconv.Itoa(barOffset*96/dpi),
 	}
 	if relayAddress != "" {
@@ -1097,6 +1109,8 @@ func loadSettings() {
 			gpuEncode.Store(v == "1")
 		case "sleeptabs":
 			sleepTabs.Store(v != "0")
+		case "rawsound":
+			rawSound.Store(v == "1")
 		case "lipsync":
 			if n >= -200 && n <= 300 {
 				lipSync.Store(int32(n))
@@ -1217,6 +1231,15 @@ func videoNote() string {
 // gpuBroken is set if decoding on the graphics card failed, so the rest of
 // this run uses the software decoder.
 var gpuBroken atomic.Bool
+
+// Sound as AAC: whether this PC can decode it (found out at startup), and
+// whether decoding it has failed since, in which case servers are asked to
+// send sound as recorded for the rest of this run.
+var aacOK, aacBroken atomic.Bool
+
+// rawSound is the settings file's "rawsound=1": always ask for sound as
+// recorded, for a PC on which AAC sounds wrong.
+var rawSound atomic.Bool
 
 // videoSink decodes the video the server sends during motion and draws it
 // into the framebuffer. Its frames are decoded by the receiver goroutine or,
@@ -1452,6 +1475,13 @@ func receiver(l *link) {
 	defer close(jobs)
 	var audio player
 	defer audio.close()
+	soundRate := 48000       // what MsgAudioFmt last said
+	var unaac *mf.AACDecoder // decodes sound sent as AAC, once some has come
+	defer func() {
+		if unaac != nil {
+			unaac.Close()
+		}
+	}()
 	video := videoSink{l: l, host: l.name, restart: func() {
 		select {
 		case l.bulk <- [2][]byte{{proto.MsgVideoRestart}, nil}:
@@ -1568,6 +1598,18 @@ func receiver(l *link) {
 		case proto.MsgFeatures:
 			if len(p) >= 1 {
 				l.features.Store(uint32(p[0]))
+			}
+		case proto.MsgSession:
+			if len(p) == 16 {
+				var t resume.Token
+				copy(t[:], p)
+				l.token.Store(&t)
+			}
+		case proto.MsgResumed:
+			if len(p) >= 1 && p[0] == 1 {
+				recorder.Note("tab %q: carried on from the picture it had; only what changed is being sent", l.name)
+			} else {
+				recorder.Note("tab %q: the server no longer had its side of the picture; all of it is being sent", l.name)
 			}
 		case proto.MsgRecord:
 			select {
@@ -1708,6 +1750,7 @@ func receiver(l *link) {
 			video.mu.Unlock()
 		case proto.MsgFrameEnd:
 			wg.Wait()
+			l.frames.Add(1)
 			// A frame the presenter has is counted and put on the screen
 			// by it, at its time. It is acknowledged now all the same:
 			// the server needs to know what has arrived, not what has
@@ -1746,7 +1789,40 @@ func receiver(l *link) {
 			}
 		case proto.MsgAudioFmt:
 			if len(p) >= 4 {
-				audio.open(binary.LittleEndian.Uint32(p))
+				soundRate = int(binary.LittleEndian.Uint32(p))
+				audio.open(uint32(soundRate))
+			}
+		case proto.MsgAudioAAC:
+			if !audioOn.Load() || cur.Load() != l || aacBroken.Load() {
+				continue // one PC's sound at a time
+			}
+			if unaac == nil {
+				d, err := mf.NewAACDecoder(soundRate)
+				if err != nil {
+					recorder.Note("repair: tab %q: sound as AAC cannot be played here (%v); asked for it as recorded", l.name, err)
+					aacBroken.Store(true)
+					pPostMessage.Call(hMain, wmVideoCaps, 0, 0) // has every server told
+					continue
+				}
+				unaac = d
+				recorder.Note("tab %q: sound is arriving as AAC", l.name)
+			}
+			pcm, err := unaac.Decode(p)
+			if err != nil {
+				recorder.Note("repair: tab %q: decoding sound failed (%v); asked for it as recorded", l.name, err)
+				aacBroken.Store(true)
+				unaac.Close()
+				unaac = nil
+				pPostMessage.Call(hMain, wmVideoCaps, 0, 0)
+				continue
+			}
+			if len(pcm) > 0 {
+				audio.play(pcm)
+				// As for sound that arrives as recorded (below), with the
+				// time the encoder and decoder themselves take on top.
+				ms := int32(audio.waiting()) + aacDelayMs
+				soundDelay.Store(soundDelay.Load() + (ms-soundDelay.Load())/8)
+				soundHeardAt.Store(time.Now().UnixNano())
 			}
 		case proto.MsgAudio:
 			if audioOn.Load() && cur.Load() == l { // one PC's sound at a time
@@ -1834,6 +1910,9 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 	switch message {
 	case wmSize:
 		layout()
+		if wParam != 1 { // not being minimised: if the picture was put to sleep while it was, wake it
+			wakeFront()
+		}
 		return 0
 	case wmEraseBkgnd:
 		erasePane(wParam)
@@ -2004,6 +2083,7 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 		}
 		thumbsTick()
 		sleepTick()  // tabs that have been behind long enough go to sleep
+		keepUpTick() // tell the server if this PC cannot show frames as fast as they come
 		recordTick() // the second's line in the flight recorder
 		if videoShown && cur.Load() == nil {
 			hideVideo() // its connection has gone
@@ -2088,6 +2168,8 @@ func destRect() (dx, dy, dw, dh, rw, rh int) {
 		l.fbMu.RLock()
 		rw, rh = l.fbW, l.fbH
 		l.fbMu.RUnlock()
+	} else if active != nil && active.held != nil {
+		rw, rh = active.held.w, active.held.h // a reconnecting tab goes on showing the picture it had
 	}
 	if rw == 0 || rh == 0 || cw == 0 || ch == 0 {
 		return 0, 0, 0, 0, rw, rh
@@ -2261,6 +2343,9 @@ func paint(h uintptr) {
 	}
 	l := cur.Load()
 	if l == nil {
+		if active != nil && active.held != nil {
+			paintHeld(hdc, active.held, dx, dy, dw, dh, active.viewNote, &rc)
+		}
 		return
 	}
 	l.fbMu.Lock()

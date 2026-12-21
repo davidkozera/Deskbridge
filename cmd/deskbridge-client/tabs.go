@@ -57,11 +57,12 @@ type tab struct {
 	reconnecting      bool // attempts keep being made until one works
 	attempt           int
 	everConnected     bool
-	restoreFullscreen bool   // go back to full screen once reconnected
-	viewNote          string // shown in place of the remote screen while there is none
-	status            string // this tab's text for the pane
-	watching          bool   // another PC was in control when we last heard
-	colour, icon      int    // chosen on the tab, for a connection that is not saved (see style.go)
+	restoreFullscreen bool         // go back to full screen once reconnected
+	viewNote          string       // shown in place of the remote screen while there is none
+	status            string       // this tab's text for the pane
+	watching          bool         // another PC was in control when we last heard
+	colour, icon      int          // chosen on the tab, for a connection that is not saved (see style.go)
+	held              *heldPicture // the picture of a connection that was lost, to carry on from (see resume.go)
 
 	opts options // its frame rate, quality and tick boxes
 
@@ -320,7 +321,7 @@ func closeTab(tb *tab) {
 	if l := tb.l; l != nil {
 		keepThumb(l, tb.target.name) // for its card on the home screen
 		tb.l = nil
-		l.close() // its receiver's report will find no tab and be ignored
+		goodbye(l) // its receiver's report will find no tab and be ignored
 	}
 	index := 0
 	for i, x := range tabs {
@@ -635,6 +636,7 @@ func connectFinished(res *connectResult) {
 		route = "across the internet, through the relay"
 	}
 	recorder.Note("tab %q: connected %s", tb.target.name, route)
+	resumeOn(tb, l) // if the tab kept the picture of a connection that was lost
 	go sender(l)
 	go receiver(l)
 	go heartbeat(l)
@@ -675,6 +677,9 @@ func onDisconnected(id uintptr) {
 	keepThumb(l, tb.target.name) // for its card on the home screen
 	tb.l = nil
 	l.close()
+	if !l.replaced.Load() {
+		holdPicture(tb, l) // to go on showing, and to carry on from when reconnected
+	}
 	wasFullscreen := false
 	if tb == active {
 		cur.Store(nil)
@@ -711,6 +716,9 @@ func onDisconnected(id uintptr) {
 // every 8 seconds.
 func scheduleReconnect(tb *tab) {
 	tb.attempt++
+	if tb.held != nil && time.Since(tb.held.at) > heldFor {
+		tb.held = nil // too long ago for any server to carry on from: let the memory go
+	}
 	delay := 1000 << min(tb.attempt-1, 3)
 	s := ""
 	if updateNote != "" && time.Since(updateNoteAt) < 3*time.Minute {
@@ -735,6 +743,7 @@ func scheduleReconnect(tb *tab) {
 // stopReconnect gives up on a tab because trying again cannot help (a
 // changed password). The tab stays, so the cause can be put right.
 func stopReconnect(tb *tab, why, note string) {
+	tb.held = nil // nothing will carry on from it now
 	tb.reconnecting, tb.attempt, tb.restoreFullscreen = false, 0, false
 	tb.viewNote = note
 	pKillTimer.Call(hMain, timerReconnectBase+tb.id)
