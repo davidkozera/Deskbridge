@@ -396,6 +396,7 @@ func run() {
 	go scr.run()
 	relayMu.Lock()
 	relayServe = func(nc net.Conn) { serve(nc, cfg, key) }
+	findEncoders() // which ways of encoding video work here (see video.go)
 	relayNow = loadRelay()
 	runRelay()
 	relayMu.Unlock()

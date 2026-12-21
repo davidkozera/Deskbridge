@@ -56,6 +56,10 @@ type session struct {
 	direct  atomic.Bool    // a direct connection is being arranged
 	tries   atomic.Int32   // how many have been asked for
 	pinged  atomic.Bool
+	began   time.Time     // what video frames' capture times are counted from
+	videoOn atomic.Bool   // the client wants motion sent as video
+	codecs  atomic.Uint32 // which video codecs it can decode
+	restart atomic.Bool   // it asked for a fresh video stream
 
 	audio   chan []byte
 	audioOn atomic.Bool
@@ -108,6 +112,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	s.quality.Store(75)
 	s.heard.Store(time.Now().UnixNano())
 	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
+	s.began = time.Now()
 
 	sessMu.Lock()
 	if len(sessions) >= maxClients {
@@ -254,6 +259,12 @@ func (s *session) inputLoop() {
 			s.quality.Store(int32(p[1]))
 			refreshFPS()
 			sound.want(s, p[2] != 0)
+			if len(p) >= 7 {
+				s.videoOn.Store(p[5] != 0)
+				s.codecs.Store(uint32(p[6]))
+			}
+		case proto.MsgVideoRestart:
+			s.restart.Store(true)
 		case proto.MsgMouseMove:
 			if len(p) < 4 || in == nil {
 				continue
@@ -376,7 +387,12 @@ func (s *session) videoLoop() {
 		toldLinkAt  time.Time
 		lastSent    time.Time
 		perPixel    = 0.25
+		captured    time.Time // when the frame in hand came off the screen
+		vid         = newMotionVideo(s)
+		cleanAt     uint64 // prev is exactly the frame of this number; 0 if it is not exactly any
+		fetched     bool   // the frame in hand is newly taken
 	)
+	defer vid.dropEncoder()
 	sem := make(chan struct{}, runtime.NumCPU())
 	for !s.closed() {
 		if s.pinged.Load() && time.Since(time.Unix(0, s.heard.Load())) > 15*time.Second {
@@ -385,7 +401,11 @@ func (s *session) videoLoop() {
 		}
 		interval := time.Second / time.Duration(min(max(s.fps.Load(), 1), 60))
 		if !more {
-			next, how, problem := scr.state(seen, 250*time.Millisecond)
+			wait := 250 * time.Millisecond
+			if vid.owing() {
+				wait = 2 * interval
+			}
+			next, how, problem := scr.state(seen, wait)
 			if how != toldHow {
 				toldHow = how
 				s.c.Send(proto.MsgNotice, false, notice(proto.NoticeCapture, how))
@@ -407,9 +427,30 @@ func (s *session) videoLoop() {
 				}
 			}
 			if next == nil {
+				// The screen has gone still with a frame of video yet to
+				// come out of the encoder: the same picture again
+				// fetches it.
+				if vid.owing() && f != nil && prev != nil && f.w == pw && f.h == ph {
+					if sent, err := vid.send(f.pix, f.w, nil, captured); err != nil {
+						prev = nil
+					} else if sent {
+						s.pending.Add(1)
+						if s.c.Send(proto.MsgFrameEnd, true) != nil {
+							return
+						}
+					}
+				}
+				// The motion has stopped altogether: back to the ordinary
+				// way, redrawing crisply what the video touched. (The
+				// frame in hand is gone over again for that.)
+				if vid.active && f != nil && prev != nil && f.w == pw && f.h == ph && time.Since(lastSent) >= exitAfter {
+					vid.active = false
+					vid.markForRedraw(prev, f.w)
+					more = true
+				}
 				continue
 			}
-			f, seen = next, next.gen
+			f, seen, captured, fetched = next, next.gen, time.Now(), true
 		}
 		// No faster than the client asked, and no more on their way at
 		// once than the connection suits.
@@ -430,9 +471,50 @@ func (s *session) videoLoop() {
 				return
 			}
 		}
-		all := proto.DirtyRects(f.pix, prev, f.w, f.h, tile)
+		// Where the screen capture said what changed between the frame
+		// the client has and this one, only those places are compared.
+		var all []proto.Rect
+		if areas, ok := scr.changedBetween(cleanAt, f.gen); ok && fetched && cleanAt != 0 && prev != nil {
+			all = proto.DirtyRectsIn(f.pix, prev, f.w, f.h, tile, areas)
+		} else {
+			all = proto.DirtyRects(f.pix, prev, f.w, f.h, tile)
+		}
+		fetched, cleanAt = false, 0
 		more = false
+		// Tiles or video? (See video.go.)
+		area := 0
+		for _, r := range all {
+			area += r.W * r.H
+		}
+		switch vid.decide(area, f.w, f.h, prev == nil, interval, int(min(max(s.quality.Load(), 1), 100))) {
+		case useVideo:
+			wrote, before := time.Now(), s.c.Sent()
+			sent, err := vid.send(f.pix, f.w, all, captured)
+			if err != nil {
+				if s.closed() {
+					return
+				}
+				prev = nil // start over with a full redraw the ordinary way
+				continue
+			}
+			copy(prev, f.pix)
+			cleanAt = f.gen
+			lastSent = time.Now()
+			if sent {
+				s.link.Sent(wrote, s.c.Sent()-before)
+				s.pending.Add(1)
+				if s.c.Send(proto.MsgFrameEnd, true) != nil {
+					return
+				}
+			}
+			continue
+		case leaveVideo:
+			// Redraw crisply what the video touched, starting now.
+			vid.markForRedraw(prev, f.w)
+			all = proto.DirtyRects(f.pix, prev, f.w, f.h, tile)
+		}
 		if len(all) == 0 {
+			cleanAt = f.gen // nothing differs: prev is this frame
 			continue
 		}
 		// On a slow connection a large change goes in pieces (see the
@@ -490,6 +572,9 @@ func (s *session) videoLoop() {
 			}
 		}
 		more = len(rects) < len(all)
+		if !more {
+			cleanAt = f.gen // everything that differed has been taken into prev
+		}
 		wrote, before := time.Now(), s.c.Sent()
 		for i, r := range rects {
 			hdr := make([]byte, 9)
