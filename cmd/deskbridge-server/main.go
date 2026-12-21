@@ -86,6 +86,7 @@ var workerMode bool
 type session struct {
 	c           *proto.Conn
 	began       time.Time      // what video frames' capture times are counted from
+	gpuVideo    atomic.Bool    // the client asked for video made without leaving the graphics card (see gpuvideo.go)
 	again       func(net.Conn) // serves another connection from the same client (see direct.go)
 	directBusy  atomic.Bool    // a direct connection is being arranged
 	directTries atomic.Int32   // how many have been asked for
@@ -578,6 +579,7 @@ func inputLoop(s *session, peer clipPeer) {
 			if len(p) >= 8 {
 				s.fastCapture.Store(p[7] != 0)
 			}
+			s.gpuVideo.Store(len(p) >= 9 && p[8] != 0)
 			if len(p) >= 7 {
 				s.videoOn.Store(p[5] != 0)
 				s.codecs.Store(uint32(p[6]))
@@ -803,6 +805,10 @@ func videoLoop(s *session) {
 			same, ok = c.grab(s.fastCapture.Load(), int(min(interval, 40*time.Millisecond)/time.Millisecond))
 		}
 		captured := time.Now() // when this picture came off the screen
+		// Experimental: video made without the picture leaving the
+		// graphics card, for a client that asks (see gpuvideo.go).
+		vid.gpuDevice = c.gpuDevice(s.gpuVideo.Load() && s.videoOn.Load())
+		vid.gpuFrame = c.gpuFrame()
 		if ok && c.fast != toldFast {
 			toldFast = c.fast
 			note := "Screen capture: standard."

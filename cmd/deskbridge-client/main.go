@@ -445,7 +445,7 @@ func main() {
 	clipOn.Store(true)
 
 	mainClass, viewClass, tabsClass := u16ptr("DeskbridgeMain"), u16ptr("DeskbridgeView"), u16ptr("DeskbridgeTabs")
-	cardClass := u16ptr("DeskbridgeCard")
+	cardClass, videoClass := u16ptr("DeskbridgeCard"), u16ptr("DeskbridgeVideo")
 	appIcon, _, _ := pLoadIcon.Call(inst, 1) // the icon stamped into the .exe, if any
 	wc := wndClassEx{wndProc: syscall.NewCallback(mainProc), instance: inst, cursor: arrow, icon: appIcon, iconSm: appIcon,
 		className: mainClass} // its background is painted in the theme's colour (see erasePane)
@@ -460,6 +460,9 @@ func main() {
 	cc := wndClassEx{wndProc: syscall.NewCallback(cardProc), instance: inst, cursor: arrow, className: cardClass}
 	cc.size = uint32(unsafe.Sizeof(cc))
 	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&cc)))
+	gc := wndClassEx{wndProc: syscall.NewCallback(videoProc), instance: inst, cursor: arrow, className: videoClass}
+	gc.size = uint32(unsafe.Sizeof(gc))
+	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&gc)))
 
 	const cwUseDefault = 0x80000000
 	const wsExControlParent = 0x00010000
@@ -486,6 +489,8 @@ func main() {
 	pShowWindow.Call(hTake, 0)
 	hTabs, _, _ = pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(tabsClass)), 0, wsChild, 0, 0, 10, 10, hMain, 0, inst, 0)
 	makeCards(cardClass)
+	makeVideoWindow(videoClass)
+	hGPUWinShared.Store(hGPUWin)
 	makeTips()
 	applyLook()
 	loadSettings()
@@ -821,6 +826,7 @@ func layout() {
 	pMoveWindow.Call(hStatus, uintptr(sc(m)), uintptr(sc(statusTop)), uintptr(sc(w)), uintptr(max(statusEnd-sc(statusTop), sc(16))), 1)
 	placeTips()
 	placeCards(x, y, cw, ch)
+	placeVideo()
 }
 
 const versionLineH = 36 // two lines
@@ -860,7 +866,10 @@ func setStatus(s string) { setText(hStatus, s) }
 // connection that is not in front is asked for much less: a couple of
 // frames a second to keep its picture current, no sound and no video.
 func settingsPayload(o options, front bool) []byte {
-	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0}
+	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0}
+	if gpuEncode.Load() {
+		b[8] = 1 // experimental: keep video on the server's graphics card
+	}
 	if !front {
 		b[0] = backgroundFPS
 	}
@@ -971,6 +980,8 @@ func saveSettings() {
 		"channel=" + update.ChannelKey(int(releaseChannel.Load())),
 		"barpinned=" + b(barPinned),
 		"lipsync=" + strconv.Itoa(int(lipSync.Load())),
+		"gpudraw=" + b(gpuDraw.Load()),
+		"gpuencode=" + b(gpuEncode.Load()),
 		"baroffset=" + strconv.Itoa(barOffset*96/dpi),
 	}
 	if relayAddress != "" {
@@ -1050,6 +1061,10 @@ func loadSettings() {
 			setChecked(hRemember, v == "1")
 		case "channel":
 			releaseChannel.Store(int32(update.ChannelFromKey(v)))
+		case "gpudraw":
+			gpuDraw.Store(v == "1")
+		case "gpuencode":
+			gpuEncode.Store(v == "1")
 		case "lipsync":
 			if n >= -200 && n <= 300 {
 				lipSync.Store(int32(n))
@@ -1181,6 +1196,7 @@ type videoSink struct {
 	codec     byte
 	w, h      int
 	gone      bool   // the connection has closed: decode nothing more
+	onCard    bool   // its pictures are being shown by the graphics card (see gpuview.go)
 	failed    bool   // ignore video until the server starts a new stream
 	announced bool   // said which decoder is in use
 	notice    string // what the server said about its encoder
@@ -1266,6 +1282,12 @@ func (v *videoSink) handle(p []byte) {
 	for _, a := range v.recent {
 		areas = append(areas, a...)
 	}
+	if v.onCard {
+		// The frames the graphics card showed were not copied into the
+		// picture kept here. If this one has to be, all of it is.
+		areas = []proto.Rect{{X: 0, Y: 0, W: w, H: h}}
+	}
+	v.dec.SetScreen(screenFor(v.l))
 	shown := false
 	err := v.dec.Decode(frame, func(y, uv []byte, stride int) {
 		shown = true
@@ -1289,6 +1311,18 @@ func (v *videoSink) handle(p []byte) {
 		v.fail(err)
 		return
 	}
+	// Shown by the graphics card itself, or copied out and drawn here?
+	if err == nil && v.dec != nil {
+		if card := v.dec.Presented(); card != v.onCard && (card || shown) {
+			v.onCard = card
+			on := uintptr(0)
+			if card {
+				on = 1
+			}
+			pPostMessage.Call(hMain, wmVideoShow, v.l.id, on)
+		}
+		shown = shown || v.dec.Presented()
+	}
 	if shown && !v.announced {
 		v.announced = true
 		if v.notice == "" {
@@ -1297,6 +1331,9 @@ func (v *videoSink) handle(p []byte) {
 		where := "in software (not on the graphics card)"
 		if v.dec.OnGPU() {
 			where = "on the graphics card"
+			if v.dec.Presented() {
+				where = "and drawn on the graphics card"
+			}
 		}
 		v.decoded = v.notice + " Decoded here " + where + " by: " + v.dec.Name + "."
 		v.l.postStatus(v.report())
@@ -1369,6 +1406,7 @@ func receiver(l *link) {
 	defer show.Close()
 	stamp, stamped := uint32(0), false // the capture time that came ahead of the next video frame
 	timedFrames := 0                   // how many frames since the last end-of-frame went to the presenter
+	tilesSince := false                // ordinary screen updates have arrived since the last end-of-frame
 	peer := l.peer
 	if peer != nil {
 		defer peer.Close()
@@ -1409,6 +1447,7 @@ func receiver(l *link) {
 				W: int(binary.LittleEndian.Uint16(p[4:])), H: int(binary.LittleEndian.Uint16(p[6:])),
 			}
 			show.Flush() // video still waiting its turn goes under this, not over it
+			tilesSince = true
 			wg.Add(1)
 			jobs <- job{p[8], p[9:], r}
 		case proto.MsgPong:
@@ -1515,7 +1554,19 @@ func receiver(l *link) {
 				framesShown.Add(1)
 				pPostMessage.Call(hView, wmRepaint, 0, 0)
 			}
-			timedFrames = 0
+			// The server is back to ordinary screen updates, and this
+			// one redrew what the video had covered: the graphics card's
+			// window over the picture has served its turn.
+			if timedFrames == 0 && tilesSince {
+				video.mu.Lock()
+				wasOnCard := video.onCard
+				video.onCard = false
+				video.mu.Unlock()
+				if wasOnCard {
+					pPostMessage.Call(hMain, wmVideoShow, l.id, 0)
+				}
+			}
+			timedFrames, tilesSince = 0, false
 			select { // must not be dropped: the server waits for it
 			case l.out <- [2][]byte{{proto.MsgAck}, nil}:
 			case <-l.done:
@@ -1596,6 +1647,9 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDirect:
 		directReady()
+		return 0
+	case wmVideoShow:
+		videoOnCard(wParam, lParam != 0)
 		return 0
 	case wmHome:
 		if homeShown() {
@@ -1781,6 +1835,9 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			return 0
 		}
 		thumbsTick()
+		if videoShown && cur.Load() == nil {
+			hideVideo() // its connection has gone
+		}
 		// Otherwise the once-a-second tick behind the frame-rate readout.
 		n := int(framesShown.Swap(0))
 		if cur.Load() == nil {

@@ -176,6 +176,7 @@ func activate(tb *tab, byPerson bool) {
 		return
 	}
 	qualityShown, barsLevel = false, -1
+	hideVideo() // the graphics card's video window belongs to the connection being left
 	old := active
 	releaseKeys() // nothing may stay held down on the connection being left
 	clear(pressed)

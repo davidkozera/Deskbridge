@@ -83,6 +83,8 @@ type Decoder struct {
 	manager, device uintptr // set while decoding on the graphics card
 	wantGPU         bool
 	checked, onGPU  bool
+
+	screen screenState // for showing pictures straight from graphics memory (see present.go)
 }
 
 // OnGPU reports whether pictures are coming from the graphics card's
@@ -216,7 +218,10 @@ func (d *Decoder) chooseOutput() bool {
 // out (usually one), with the brightness and colour planes and their row
 // length; the slices are only valid during the call.
 func (d *Decoder) Decode(frame []byte, show func(y, uv []byte, stride int)) (err error) {
-	d.w.do(func() { err = d.decode(frame, show) })
+	d.w.do(func() {
+		d.screen.presented = false
+		err = d.decode(frame, show)
+	})
 	return
 }
 
@@ -265,6 +270,14 @@ func (d *Decoder) drain(show func(y, uv []byte, stride int)) error {
 					release(buf)
 				}
 			}
+			// Straight onto a window from graphics memory, if one has
+			// been given and it works; otherwise copied out and handed
+			// to show.
+			if d.onGPU && d.present(sample) {
+				d.screen.presented = true
+				release(sample)
+				continue
+			}
 			laidOut := false
 			withSampleData(sample, func(data []byte) {
 				stride, rows, found := proto.PlaneLayout(len(data), d.width, d.height, d.stride, d.codedH)
@@ -294,6 +307,7 @@ func (d *Decoder) Close() {
 			release(d.mft)
 			d.mft = 0
 		}
+		d.dropPresenter()
 		release(d.manager)
 		release(d.device)
 		d.manager, d.device = 0, 0

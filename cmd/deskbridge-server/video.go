@@ -65,6 +65,7 @@ func encodersLeft(codec byte) bool {
 type encoderKey struct {
 	codec              byte
 	w, h, fps, bitrate int
+	device             uintptr // the graphics device its pictures stay on (see gpuvideo.go); 0 for the usual way
 }
 
 type warmResult struct {
@@ -87,6 +88,10 @@ type motionVideo struct {
 
 	touched map[[2]int]struct{} // screen tiles drawn by video since the last crisp redraw
 
+	gpuDevice uintptr // set for each frame by the loop: the device video can stay on just now, or 0
+	gpuFrame  uintptr // and the picture in hand as a texture there
+	gpuMisses int     // pictures in a row that had no such texture
+
 	wroteAt    time.Time    // when the last frame sent began to be written, and
 	wroteBytes int64        // its size: for measuring the link (see internal/pace)
 	areas      []proto.Rect // changed areas not yet sent along with a frame
@@ -108,6 +113,9 @@ func (m *motionVideo) want(w, h int, interval time.Duration, quality int) (encod
 			continue
 		}
 		k := encoderKey{codec: c, w: w &^ 1, h: h &^ 1, fps: int(time.Second / max(interval, time.Millisecond))}
+		if !gpuVideoBroken.Load() {
+			k.device = m.gpuDevice
+		}
 		// Bits per pixel from the client's quality setting: about 0.04 at
 		// 50, 0.15 at 85.
 		bpp := min(max(0.04+float64(quality-50)/45*0.14, 0.03), 0.20)
@@ -152,6 +160,11 @@ func (m *motionVideo) ready(key encoderKey) bool {
 	case r := <-m.warm:
 		m.warming = false
 		switch {
+		case r.err != nil && r.key.device != 0:
+			// Not the encoder's fault, as far as is known: it is the
+			// experimental way of feeding it that is given up.
+			log.Printf("video: keeping the picture on the graphics card did not work (%v); making video the usual way", r.err)
+			gpuVideoBroken.Store(true)
 		case r.err != nil:
 			log.Printf("video: %s encoder unusable, trying the next one: %v", mf.CodecName(r.key.codec), r.err)
 			encoderSkip[r.key.codec].Add(1)
@@ -171,7 +184,7 @@ func (m *motionVideo) ready(key encoderKey) bool {
 		m.warming = true
 		skip := int(encoderSkip[key.codec].Load())
 		go func() {
-			enc, err := mf.NewEncoder(key.codec, key.w, key.h, key.fps, key.bitrate, skip)
+			enc, err := mf.NewEncoderOn(key.device, key.codec, key.w, key.h, key.fps, key.bitrate, skip)
 			m.warm <- warmResult{key, enc, err}
 		}()
 	}
@@ -263,7 +276,28 @@ func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured ti
 		m.areas = []proto.Rect{{X: 0, Y: 0, W: k.w, H: k.h}}
 	}
 
-	pkts, err := m.enc.Encode(func(dst []byte) { proto.BGRAToNV12(dst, pix, pixW, k.w, k.h) }, time.Since(m.started))
+	var pkts []mf.Packet
+	var err error
+	if k.device != 0 && m.gpuFrame == 0 && m.gpuMisses < 5 {
+		// No texture for this picture: usual for one or two as the
+		// capture changes over. Leave it out; the next carries on.
+		m.gpuMisses++
+		return false, nil
+	}
+	if k.device != 0 {
+		m.gpuMisses = 0
+		// The picture is already on the graphics card in the layout the
+		// encoder wants (see gpuvideo.go): hand over that.
+		if pkts, err = m.enc.EncodeTexture(m.gpuFrame, time.Since(m.started)); err != nil {
+			log.Printf("video: keeping the picture on the graphics card stopped working (%v); making video the usual way", err)
+			gpuVideoBroken.Store(true)
+			m.dropEncoder()
+			m.active = false
+			return false, err
+		}
+	} else {
+		pkts, err = m.enc.Encode(func(dst []byte) { proto.BGRAToNV12(dst, pix, pixW, k.w, k.h) }, time.Since(m.started))
+	}
 	if err != nil {
 		log.Printf("video: %s stopped working, trying the next encoder: %v", m.enc.Name, err)
 		encoderSkip[k.codec].Add(1)

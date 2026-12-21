@@ -39,6 +39,9 @@ type Encoder struct {
 	misses, silent int
 	closed         atomic.Bool
 	loopDone       chan struct{}
+
+	device  uintptr // set if pictures are to come as textures in this device's graphics memory
+	manager uintptr
 }
 
 type variant struct {
@@ -88,8 +91,21 @@ func encoderCandidates(codec byte) []uintptr {
 // NewEncoder sets up the skip-th available encoder for width×height (both
 // even) at the given frame rate and bit rate.
 func NewEncoder(codec byte, width, height, fps, bitrate, skip int) (*Encoder, error) {
+	return NewEncoderOn(0, codec, width, height, fps, bitrate, skip)
+}
+
+// ErrNoTextures is returned by NewEncoderOn when the encoder cannot take
+// its pictures from graphics memory. The encoder itself may be fine.
+var ErrNoTextures = errors.New("the encoder cannot take pictures from graphics memory")
+
+// NewEncoderOn is NewEncoder for an encoder that is given its pictures as
+// textures on a Direct3D 11 device (see EncodeTexture), so that a picture
+// captured in graphics memory need never leave it. device is the
+// ID3D11Device, which must be protected for use from several threads; 0
+// gives an ordinary encoder.
+func NewEncoderOn(device uintptr, codec byte, width, height, fps, bitrate, skip int) (*Encoder, error) {
 	e := &Encoder{w: newWorker(), width: width, height: height, frame100ns: int64(10000000 / max(fps, 1)),
-		first: true, need: make(chan struct{}, 256), out: make(chan Packet, 256), wait: 60 * time.Millisecond}
+		first: true, need: make(chan struct{}, 256), out: make(chan Packet, 256), wait: 60 * time.Millisecond, device: device}
 	var err error
 	e.w.do(func() { err = e.setup(codec, fps, bitrate, skip) })
 	if err != nil {
@@ -131,6 +147,23 @@ func (e *Encoder) setup(codec byte, fps, bitrate, skip int) error {
 	var in, out uint32
 	if ok(call(mft, mftGetStreamIDs, 1, uintptr(unsafe.Pointer(&in)), 1, uintptr(unsafe.Pointer(&out)))) {
 		e.inID, e.outID = in, out
+	}
+	if e.device != 0 {
+		// Hand the encoder the graphics device its pictures will be on,
+		// through the "device manager" such encoders expect. One that
+		// does not work that way refuses here.
+		var token uint32
+		if pMFCreateDXGIDeviceManager.Find() != nil || pMFCreateDXGISurfaceBuffer.Find() != nil {
+			return ErrNoTextures
+		}
+		if hr, _, _ := pMFCreateDXGIDeviceManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&e.manager))); !ok(uint32(hr)) || e.manager == 0 {
+			e.manager = 0
+			return ErrNoTextures
+		}
+		if !ok(call(e.manager, 7, e.device, uintptr(token))) || // ResetDevice
+			!ok(call(mft, mftProcessMessage, msgSetD3DManager, e.manager)) {
+			return ErrNoTextures
+		}
 	}
 
 	// Tuning for a live picture: answer each frame at once, no reordering,
@@ -279,11 +312,57 @@ var ErrEncoderStuck = errors.New("the encoder is not producing video")
 // bytes. It returns the frames that came out, usually exactly one; none is
 // normal now and then, but a long run of none is reported as an error.
 func (e *Encoder) Encode(fill func(dst []byte), elapsed time.Duration) (pkts []Packet, err error) {
-	e.w.do(func() { pkts, err = e.encode(fill, elapsed) })
+	e.w.do(func() {
+		pkts, err = e.encode(func() uintptr {
+			return newSample(proto.NV12Size(e.width, e.height), fill, int64(elapsed/100), e.frame100ns)
+		})
+	})
 	return
 }
 
-func (e *Encoder) encode(fill func(dst []byte), elapsed time.Duration) ([]Packet, error) {
+var (
+	pMFCreateDXGISurfaceBuffer = mfplat.NewProc("MFCreateDXGISurfaceBuffer")
+
+	iid2DBuffer = guid{0x7dc9d5f9, 0x9ed9, 0x44ec, [8]byte{0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb}}
+)
+
+// EncodeTexture compresses one picture that is in graphics memory: an
+// NV12 texture, of the encoder's size, on the device given to
+// NewEncoderOn. The texture must be left alone until a few more pictures
+// have been given: the encoder reads it in its own time.
+func (e *Encoder) EncodeTexture(texture uintptr, elapsed time.Duration) (pkts []Packet, err error) {
+	if e.manager == 0 || texture == 0 {
+		return nil, ErrNoTextures
+	}
+	e.w.do(func() {
+		pkts, err = e.encode(func() uintptr {
+			var buf, sample uintptr
+			if hr, _, _ := pMFCreateDXGISurfaceBuffer.Call(gp(&iidTexture2D), texture, 0, 0, uintptr(unsafe.Pointer(&buf))); !ok(uint32(hr)) || buf == 0 {
+				return 0
+			}
+			defer release(buf)
+			// The buffer has to say how much it holds; encoders check.
+			var flat uintptr
+			if ok(call(buf, 0, gp(&iid2DBuffer), uintptr(unsafe.Pointer(&flat)))) && flat != 0 {
+				var n uint32
+				if ok(call(flat, 7, uintptr(unsafe.Pointer(&n)))) && n > 0 { // GetContiguousLength
+					call(buf, 6, uintptr(n)) // SetCurrentLength
+				}
+				release(flat)
+			}
+			if hr, _, _ := pMFCreateSample.Call(uintptr(unsafe.Pointer(&sample))); !ok(uint32(hr)) || sample == 0 {
+				return 0
+			}
+			call(sample, 42, buf)                   // AddBuffer
+			call(sample, 36, uintptr(elapsed/100))  // SetSampleTime
+			call(sample, 38, uintptr(e.frame100ns)) // SetSampleDuration
+			return sample
+		})
+	})
+	return
+}
+
+func (e *Encoder) encode(makeSample func() uintptr) ([]Packet, error) {
 	if e.async {
 		select {
 		case <-e.need:
@@ -294,9 +373,9 @@ func (e *Encoder) encode(fill func(dst []byte), elapsed time.Duration) ([]Packet
 			return nil, nil
 		}
 	}
-	sample := newSample(proto.NV12Size(e.width, e.height), fill, int64(elapsed/100), e.frame100ns)
+	sample := makeSample()
 	if sample == 0 {
-		return nil, errors.New("out of memory")
+		return nil, errors.New("the picture could not be handed to the encoder")
 	}
 	hr := call(e.mft, mftProcessInput, uintptr(e.inID), sample, 0)
 	release(sample)
@@ -372,7 +451,8 @@ func (e *Encoder) Close() {
 		release(e.events)
 		release(e.mft)
 		release(e.activate)
-		e.events, e.mft, e.activate = 0, 0, 0
+		release(e.manager)
+		e.events, e.mft, e.activate, e.manager = 0, 0, 0, 0
 	})
 	e.w.stop()
 }
@@ -381,6 +461,9 @@ func (e *Encoder) String() string {
 	kind := "software or synchronous"
 	if e.async {
 		kind = "hardware"
+	}
+	if e.manager != 0 {
+		kind += ", fed from graphics memory"
 	}
 	return fmt.Sprintf("%s (%s) %dx%d", e.Name, kind, e.width, e.height)
 }

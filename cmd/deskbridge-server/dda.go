@@ -142,14 +142,17 @@ type dda struct {
 	dupl, staging      uintptr
 	stagingW, stagingH uint32
 	primed             bool
-	left, top          int32     // which monitor
-	seq                uint64    // counts the pictures delivered
-	meta               []byte    // room for what Windows says changed in a frame
-	lastInto           uintptr   // where the last frame was copied to: only that buffer is up to date
-	lastStride         int       // and how long its rows are
-	lastWhole          time.Time // when a frame was last copied whole
-	shared             []byte    // the latest picture, while several capturers are watching
-	sharedOK           bool      // shared holds picture number seq
+	left, top          int32          // which monitor
+	seq                uint64         // counts the pictures delivered
+	conv               *converter     // makes video-layout textures of the pictures, when asked (see gpuvideo.go)
+	wantNV12           atomic.Bool    // a capturer wants those
+	nv12Now            atomic.Uintptr // the one for the picture last captured
+	meta               []byte         // room for what Windows says changed in a frame
+	lastInto           uintptr        // where the last frame was copied to: only that buffer is up to date
+	lastStride         int            // and how long its rows are
+	lastWhole          time.Time      // when a frame was last copied whole
+	shared             []byte         // the latest picture, while several capturers are watching
+	sharedOK           bool           // shared holds picture number seq
 }
 
 // The duplications in use, by the corner of the monitor each is of.
@@ -271,11 +274,21 @@ func (d *dda) init() error {
 
 	var level uint32
 	// Driver type 0 ("unknown") is required when naming an adapter.
-	hr, _, _ := pD3D11CreateDevice.Call(adapter, 0, 0, 0x20 /* BGRA support */, 0, 0, 7,
-		uintptr(unsafe.Pointer(&d.device)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&d.context)))
+	// With video support if the adapter has it (for gpuvideo.go), without
+	// if not.
+	var hr uintptr
+	for _, flags := range []uintptr{0x20 | 0x800 /* BGRA and video support */, 0x20} {
+		d.device, d.context = 0, 0
+		hr, _, _ = pD3D11CreateDevice.Call(adapter, 0, 0, flags, 0, 0, 7,
+			uintptr(unsafe.Pointer(&d.device)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&d.context)))
+		if hok(uint32(hr)) && d.device != 0 && d.context != 0 {
+			break
+		}
+	}
 	if !hok(uint32(hr)) || d.device == 0 || d.context == 0 {
 		return fmt.Errorf("no Direct3D device: 0x%08X", uint32(hr))
 	}
+	protectDevice(d.device) // an encoder may use it from its own threads
 	var output1 uintptr
 	if !hok(hcall(output, 0, uintptr(unsafe.Pointer(&iidDXGIOutput1)), uintptr(unsafe.Pointer(&output1)))) || output1 == 0 {
 		return errors.New("the display does not support duplication")
@@ -288,6 +301,11 @@ func (d *dda) init() error {
 }
 
 func (d *dda) release() {
+	if d.conv != nil {
+		d.conv.close()
+		d.conv = nil
+	}
+	d.nv12Now.Store(0)
 	release(d.staging)
 	release(d.dupl)
 	release(d.context)
@@ -513,6 +531,7 @@ func (d *dda) fetch(pix []byte, stride, offX, offY, w, h, waitMs int, partial bo
 	if partial && d.primed && d.lastInto == into && d.lastStride == stride && now.Sub(d.lastWhole) < 3*time.Second {
 		areas, known = d.changedAreas(&info, w, h)
 	}
+	d.toNV12(tex, w, h) // for video made without leaving graphics memory, if wanted
 	if known {
 		for _, a := range areas {
 			box := [6]uint32{uint32(a.X), uint32(a.Y), 0, uint32(a.X + a.W), uint32(a.Y + a.H), 1}
