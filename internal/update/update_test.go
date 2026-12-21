@@ -46,9 +46,13 @@ func TestAllowed(t *testing.T) {
 		{"1.10.0", "1.10.0", false},                // nothing to do
 		{"1.10.1", "1.10.0", false},                // Mainline never goes back
 		{"1.11.0-alpha.2", "1.11.0-alpha.1", false},
-		{"1.11.0-beta.1", "1.11.0-alpha.5", false}, // not towards a less settled channel
-		{"1.11.0-alpha.1", "1.9.1", false},         // not to before channels existed
-		{"1.9.1", "1.11.0-alpha.1", false},         // an old PC cannot read it
+		{"1.11.0-beta.1", "1.11.0-alpha.5", true},  // from Beta to Alpha of the same number: a change of channel
+		{"1.11.0-alpha.5", "1.11.0-beta.1", true},  // and back
+		{"1.11.0-beta.1", "1.10.0-alpha.5", false}, // but not to a test version of an earlier number
+		{"1.11.0", "1.11.0-alpha.5", false},        // and never from the finished version back to a test of it
+		{"1.11.0", "1.11.0-beta.2", false},
+		{"1.11.0-alpha.1", "1.9.1", false}, // not to before channels existed
+		{"1.9.1", "1.11.0-alpha.1", false}, // an old PC cannot read it
 		{"dev", "1.10.0", false}, {"1.10.0", "dev", false},
 	} {
 		if Allowed(c.from, c.to) != c.ok {
@@ -158,7 +162,8 @@ func TestReleases(t *testing.T) {
 		t.Fatal("missing release:", err)
 	}
 
-	// Channels: each takes the newest of itself and the more settled ones.
+	// Channels: each takes the newest of its own, unless a more settled
+	// one has gone further.
 	for _, c := range []struct {
 		list    []string
 		channel int
@@ -167,7 +172,11 @@ func TestReleases(t *testing.T) {
 		{[]string{"1.10.0", "1.11.0-alpha.1", "1.11.0-alpha.2", "1.9.1"}, Alpha, "1.11.0-alpha.2"},
 		{[]string{"1.10.0", "1.11.0-alpha.2"}, Beta, "1.10.0"},
 		{[]string{"1.11.0-beta.1", "1.10.0", "1.11.0-alpha.7"}, Beta, "1.11.0-beta.1"},
-		{[]string{"1.11.0-beta.1", "1.10.0", "1.11.0-alpha.7"}, Alpha, "1.11.0-beta.1"},
+		{[]string{"1.11.0-beta.1", "1.10.0", "1.11.0-alpha.7"}, Alpha, "1.11.0-alpha.7"},                      // Alpha means the Alpha builds
+		{[]string{"1.14.0-beta.6", "1.14.0-alpha.12", "1.14.0-alpha.11", "1.13.0"}, Alpha, "1.14.0-alpha.12"}, // (as published on the day this was found)
+		{[]string{"1.14.0-beta.6", "1.14.0-alpha.12", "1.14.0-beta.5", "1.13.0"}, Beta, "1.14.0-beta.6"},
+		{[]string{"1.12.0-beta.1", "1.11.0-alpha.7", "1.10.0"}, Alpha, "1.12.0-beta.1"}, // unless Beta has gone on to the next number
+		{[]string{"1.11.0-beta.3", "1.11.0", "1.11.0-alpha.9"}, Beta, "1.11.0"},         // or the finished version is out
 		{[]string{"1.11.0-alpha.3", "1.11.0", "1.10.0"}, Alpha, "1.11.0"},
 		{[]string{"1.12.0-alpha.1", "1.11.0", "1.11.0-alpha.3"}, Alpha, "1.12.0-alpha.1"},
 	} {
@@ -230,5 +239,26 @@ func TestSteamOSSignatures(t *testing.T) {
 	}})
 	if err != nil || without.HasSteamOS() {
 		t.Error("a release without one (or with one hosted elsewhere) was taken to have a Steam Deck server:", err)
+	}
+}
+
+func TestPick(t *testing.T) {
+	for _, c := range []struct {
+		channel    int
+		a, b, want string
+	}{
+		{Alpha, "1.14.0-beta.6", "1.14.0-alpha.12", "1.14.0-alpha.12"},
+		{Alpha, "1.14.0-alpha.12", "1.14.0-beta.6", "1.14.0-alpha.12"},
+		{Alpha, "1.14.0-alpha.13", "1.14.0-alpha.12", "1.14.0-alpha.13"}, // this PC is ahead of what is published
+		{Beta, "1.14.0-alpha.12", "1.14.0-beta.6", "1.14.0-beta.6"},      // Beta never runs an Alpha
+		{Beta, "1.14.0-alpha.12", "dev", ""},
+		{Beta, "1.14.0-beta.6", "1.14.0", "1.14.0"},
+		{Mainline, "1.14.0-beta.6", "1.13.0", "1.13.0"},
+		{Alpha, "1.15.0", "1.14.0-alpha.12", "1.15.0"},
+		{Alpha, "", "1.14.0-alpha.12", "1.14.0-alpha.12"},
+	} {
+		if got := Pick(c.channel, c.a, c.b); got != c.want {
+			t.Errorf("Pick(%s, %q, %q) = %q, want %q", ChannelName(c.channel), c.a, c.b, got, c.want)
+		}
 	}
 }

@@ -308,14 +308,28 @@ UPDATING
     The choice belongs to this client. After changing it, the Update
     button offers to move this PC, the PCs it is connected to and the
     other saved servers to the newest version of that channel. Nothing
-    changes until you click it. Alpha also takes a Beta or Mainline
-    version when that is the newest, and Beta takes a Mainline one.
+    changes until you click it.
+
+    Each channel means its own builds: choosing Alpha gets the newest
+    Alpha build, and choosing Beta the newest Beta build, of the
+    version number being worked on. You can go from either to the other
+    and back (the button then reads "Switch ... to"). A channel takes a
+    more settled channel's version only when that has moved on: Alpha
+    and Beta take the finished version once it is out, and Alpha takes
+    a Beta version of a later number.
 
     To go back, choose Releases: Mainline and click the button, which
-    then reads "Switch ... to" the newest Mainline version. That is the
-    only case where a PC is moved to an older version; a PC on Mainline
-    is never moved back. If a remote PC can no longer be reached after
-    a test version, run the Mainline setup program on it.
+    then reads "Switch ... to" the newest Mainline version. A PC on
+    Mainline is never moved back to a test version of the same or an
+    earlier number, nor to any older Mainline version. If a remote PC
+    can no longer be reached after a test version, run the Mainline
+    setup program on it.
+
+    Versions before 1.14.0-alpha.13 and 1.14.0-beta.7 could move from
+    Alpha to Beta but not from Beta to Alpha of the same number, and
+    Alpha was offered the Beta build when both existed. A PC still on
+    one of those first has to take the newer build of the channel it
+    is on; after that, changing channel works both ways.
 
     Every PC must run 1.10.0 or later before it can take a Beta or
     Alpha version, so update on Mainline first. If two clients set to
