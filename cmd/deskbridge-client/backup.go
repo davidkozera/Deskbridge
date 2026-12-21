@@ -97,6 +97,7 @@ func moreMenu() {
 	pAppendMenu.Call(menu, 0, importID, uintptr(unsafe.Pointer(u16ptr("Import connections..."))))
 	addInternetMenu(menu)
 	addChannelMenu(menu)
+	addExperimentalMenu(menu)
 	var rc rect
 	pGetWindowRect.Call(hMore, uintptr(unsafe.Pointer(&rc)))
 	// TPM_RETURNCMD | TPM_NONOTIFY: just tell us what was picked.
@@ -109,6 +110,8 @@ func moreMenu() {
 		useCopiedRelayCode()
 	case relayOffID:
 		turnRelayOff()
+	case idGPUDraw, idGPUEncode:
+		experimentalPicked(int(choice))
 	case channelMenuBase + update.Alpha, channelMenuBase + update.Beta, channelMenuBase + update.Mainline:
 		channelPicked(int(choice) - channelMenuBase)
 	}

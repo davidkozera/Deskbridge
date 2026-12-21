@@ -362,6 +362,31 @@ USING THE CLIENT
   - This applies only while video is playing. Ordinary work (typing,
     the pointer, windows) is shown the moment it arrives, as before.
 
+  Two experimental switches, at the bottom of the More menu, move more
+  of the work of video onto the graphics cards. Both are off unless you
+  switch them on, and both go back to the usual way by themselves if
+  something fails:
+
+  - "Draw video with this PC's graphics card": video that this PC's
+    graphics card decodes is also converted, scaled and put on the
+    screen by it, instead of being copied out and painted by the
+    processor. It lowers the client's processor use most in a large
+    window. While video plays, the whole picture is shown from the
+    video (text that is not moving looks slightly softer until the
+    motion stops). The pane says "decoded and drawn on the graphics
+    card" when it is in use.
+  - "Keep video on the remote PC's graphics card": a Windows server
+    (1.14.0 or newer) converts each captured picture to video's colour
+    layout on its graphics card and hands that straight to the card's
+    encoder, instead of doing the conversion on its processor. It
+    applies when one client is watching one monitor with fast screen
+    capture on. The pane's note on how video is encoded ends "fed from
+    graphics memory" when it is in use.
+
+  These are new and depend on the graphics card and its driver. If the
+  picture goes black, freezes, or shows the wrong colours while video
+  plays, switch the one you turned on off again.
+
   If voices come a little before or after lips on your PC, there is an
   adjustment: close the client, open its settings file
   (%APPDATA%\Deskbridge\client.txt) in Notepad, and change the line
