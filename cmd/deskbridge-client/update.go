@@ -149,18 +149,20 @@ type liveServer struct {
 // move to, whether this PC needs it, which of the connected PCs do, and
 // which of the other saved servers do.
 //
-// The version to move to is the newest one published for the chosen
-// channel. This PC's own version stands in when that is not known (or is
-// older), so servers can still be brought level with this PC, but only if
-// this PC's version belongs to the chosen channel.
+// The version to move to is the one published for the chosen channel.
+// This PC's own version stands in when that is not known (or this PC is
+// ahead of it), so servers can still be brought level with this PC, but
+// only if this PC's version is one the chosen channel runs.
 func updatePlan() (target string, client bool, live []liveServer, rest []savedServer) {
 	channel := releaseChannel.Load()
-	if own, ok := update.Parse(proto.Version); ok && own.Channel >= int(channel) {
-		target = proto.Version
+	// Whichever of the two the channel would rather run (see update.Pick):
+	// following Alpha from a Beta version of the same number, that is the
+	// Alpha version, though the Beta one "sorts later".
+	published := ""
+	if r := latestRelease.Load(); r != nil && r.channel == channel {
+		published = r.rel.Version
 	}
-	if r := latestRelease.Load(); r != nil && r.channel == channel && (target == "" || update.Newer(r.rel.Version, target)) {
-		target = r.rel.Version
-	}
+	target = update.Pick(int(channel), proto.Version, published)
 	if target == "" {
 		return "", false, nil, nil
 	}

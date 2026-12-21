@@ -152,12 +152,64 @@ func Newer(a, b string) bool {
 	return ok1 && ok2 && compare(x, y) > 0
 }
 
+// prefer reports whether, for a PC following channel, version v is the one
+// to run rather than version best. (Both are versions that channel may
+// run: its own, or a more settled channel's.)
+//
+// A higher number always wins: an Alpha PC is not left behind when Beta or
+// Mainline moves on to the next number. At the same number the finished
+// version wins. Short of that the channel's own versions win: someone who
+// chooses Alpha is asking for the Alpha builds, and Beta builds of the
+// same number are not "newer Alphas", only the same work published
+// elsewhere.
+func prefer(channel int, v, best Version) bool {
+	for i := range v.N {
+		if v.N[i] != best.N[i] {
+			return v.N[i] > best.N[i]
+		}
+	}
+	if v.Channel != best.Channel {
+		switch {
+		case v.Channel == Mainline:
+			return true
+		case best.Channel == Mainline:
+			return false
+		}
+		return v.Channel == channel
+	}
+	return v.Build > best.Build
+}
+
+// Pick returns whichever of two versions a PC following channel should
+// run, by the same reckoning as Latest. A version the channel may not run
+// at all (an Alpha version, for Beta), or one that cannot be read, loses;
+// if neither will do the answer is "".
+func Pick(channel int, a, b string) string {
+	x, okA := Parse(a)
+	y, okB := Parse(b)
+	okA, okB = okA && x.Channel >= channel, okB && y.Channel >= channel
+	switch {
+	case okA && okB:
+		if prefer(channel, y, x) {
+			return b
+		}
+		return a
+	case okA:
+		return a
+	case okB:
+		return b
+	}
+	return ""
+}
+
 // Allowed reports whether a PC running version from may be moved to version
 // to. Moving to something newer is always allowed. Moving back is allowed
-// only to leave Alpha or Beta for a more settled channel, and never to a
-// version from before channels existed; a Mainline PC is never moved back.
-// A PC from before channels existed cannot read an Alpha or Beta version at
-// all, so it must reach a current Mainline version first.
+// to leave Alpha or Beta for a more settled channel, and between Alpha and
+// Beta versions of the same number in either direction (they are the same
+// work published in two places, and neither is "older"); never to a
+// version from before channels existed, and a Mainline PC is never moved
+// back. A PC from before channels existed cannot read an Alpha or Beta
+// version at all, so it must reach a current Mainline version first.
 func Allowed(from, to string) bool {
 	f, ok1 := Parse(from)
 	t, ok2 := Parse(to)
@@ -170,6 +222,9 @@ func Allowed(from, to string) bool {
 	}
 	if compare(t, f) > 0 {
 		return true
+	}
+	if t.N == f.N && t.Channel != Mainline && f.Channel != Mainline && t.Channel != f.Channel {
+		return true // from one test channel to the other
 	}
 	return t.Channel > f.Channel && compare(t, floor) >= 0
 }
@@ -344,9 +399,10 @@ func release(ctx context.Context, path string) (Release, error) {
 	return fromDoc(doc)
 }
 
-// Latest returns the newest published version a PC on the given channel
-// should run: the newest Mainline version, or for Beta and Alpha the newest
-// of that channel and the more settled ones.
+// Latest returns the published version a PC on the given channel should
+// run: the newest Mainline version, or for Beta and Alpha the newest of
+// that channel's own, unless a more settled channel has gone further (see
+// prefer).
 func Latest(ctx context.Context, channel int) (Release, error) {
 	if channel >= Mainline {
 		// GitHub's "latest" never names an Alpha or Beta version, which
@@ -376,7 +432,7 @@ func Latest(ctx context.Context, channel int) (Release, error) {
 		if v.Channel < channel {
 			continue
 		}
-		if !found || compare(v, bestV) > 0 {
+		if !found || prefer(channel, v, bestV) {
 			best, bestV, found = r, v, true
 		}
 	}
