@@ -70,6 +70,7 @@ type session struct {
 	asleep  atomic.Bool                // it asked not to be sent the screen for now (nobody is looking at its tab)
 	refresh atomic.Bool                // it asked for the whole picture again
 	tag     string                     // what this connection is called in the record: c1, c2...
+	far     bool                       // it comes from across the internet (through the relay, or directly): the link may be slow
 	road    *direct.Stats              // on a direct connection, how its packets are faring
 	token   resume.Token               // what the client comes back with if the connection drops (see internal/resume)
 	ask     atomic.Pointer[resume.Ask] // it has come back, and asks to carry on from an earlier connection's picture
@@ -122,6 +123,14 @@ func (s *session) watch(on, final bool) {
 }
 
 var sessionCount atomic.Int32
+
+// inputAt is when anyone at a client last typed, clicked or turned the
+// wheel (UnixNano). For a moment after, the screen is read and sent at a
+// quicker beat, so that what they did shows without waiting for the next
+// ordinary look (see pace.Rest).
+var inputAt atomic.Int64
+
+func acted() { inputAt.Store(time.Now().UnixNano()) }
 
 // takeParked hands over the picture kept under a token. The connection it
 // belonged to may not know yet that it is over (the client can notice a
@@ -211,7 +220,11 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	// A direct connection across the internet can carry lanes (see
 	// proto's lanes.go): take up the ones the client opened, before
 	// anything else is sent.
+	if _, relayed := nc.(farConn); relayed {
+		s.far = true
+	}
 	if direct.HasLanes(nc) {
+		s.far = true
 		ids := direct.TakeLanes(c, nc)
 		if st, ok := nc.(interface{ Stats() *direct.Stats }); ok {
 			s.road = st.Stats()
@@ -414,8 +427,12 @@ func (s *session) inputLoop() {
 			x, y := int(binary.LittleEndian.Uint16(p)), int(binary.LittleEndian.Uint16(p[2:]))
 			s.heldMu.Lock()
 			s.x, s.y = x, y
+			dragging := len(s.buttons) > 0
 			s.heldMu.Unlock()
 			in.move(x, y)
+			if dragging {
+				acted() // the screen is following the pointer
+			}
 		case proto.MsgMouseBtn:
 			if len(p) < 6 || in == nil {
 				continue
@@ -431,11 +448,13 @@ func (s *session) inputLoop() {
 			}
 			s.heldMu.Unlock()
 			in.button(b, down, x, y)
+			acted()
 		case proto.MsgWheel:
 			if len(p) < 3 || in == nil {
 				continue
 			}
 			in.scroll(int(int16(binary.LittleEndian.Uint16(p))), p[2] != 0)
+			acted()
 		case proto.MsgKey:
 			if len(p) < 5 || in == nil {
 				continue
@@ -453,6 +472,7 @@ func (s *session) inputLoop() {
 			}
 			s.heldMu.Unlock()
 			in.key(code, down)
+			acted()
 		case proto.MsgAction:
 			if len(p) < 1 {
 				continue
@@ -682,7 +702,8 @@ func (s *session) videoLoop() {
 		}
 		// No faster than the client asked, and no more on their way at
 		// once than the connection suits.
-		if d := interval - time.Since(lastSent); d > 0 {
+		// (Sooner for a moment after someone does something: see pace.Rest.)
+		if d := pace.Rest(interval, time.Since(lastSent), time.Since(time.Unix(0, inputAt.Load()))); d > 0 {
 			time.Sleep(d)
 		}
 		for s.pending.Load() >= s.link.Window(interval) && !s.closed() {
@@ -820,7 +841,29 @@ func (s *session) videoLoop() {
 			}
 			rects = rects[:n]
 		}
+		if prev == nil {
+			// A whole picture is about to cross. On a connection that is
+			// slow, or may be, a small soft one goes first (see proto's
+			// preview.go).
+			if s.can.Load()&proto.CanPreview != 0 && (budget > 0 || s.far) {
+				scale := 4
+				if budget > 0 && budget < 40<<10 {
+					scale = 8
+				}
+				small := proto.EncodePreview(f.pix, f.w, f.h, scale, 60)
+				if wrote.IsZero() {
+					wrote = time.Now()
+				}
+				if s.c.Send(proto.MsgPreview, true, small) != nil {
+					return
+				}
+				s.note("a preview first: %d KB at 1/%d size, ahead of the whole picture", len(small)>>10, scale)
+			}
+		}
 		quality := s.link.Quality(int(min(max(s.quality.Load(), 1), 100)))
+		if s.can.Load()&proto.CanZstd != 0 {
+			quality |= proto.WithZstd // text and flat areas the quicker, smaller way
+		}
 		// Encoded several at a time; what the client already holds is not
 		// encoded at all.
 		encoding := time.Now()

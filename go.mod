@@ -5,6 +5,7 @@ go 1.24
 require github.com/godbus/dbus/v5 v5.1.0
 
 require (
+	github.com/klauspost/compress v1.17.11 // indirect
 	github.com/quic-go/quic-go v0.59.0 // indirect
 	golang.org/x/crypto v0.41.0 // indirect
 	golang.org/x/net v0.43.0 // indirect

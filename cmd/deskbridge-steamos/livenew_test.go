@@ -39,7 +39,7 @@ func TestLiveNew(t *testing.T) {
 	}
 	c := proto.NewConn(tc)
 	// 30 frames a second, quality 80, no sound, no video; can move and keep.
-	settings := []byte{30, 80, 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache}
+	settings := []byte{30, 80, 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache | proto.CanZstd}
 	oldWay := os.Getenv("DESKBRIDGE_TEST_NEW") == "old" // as a client from before would: to compare how much is sent
 	if oldWay {
 		settings[9] = 0

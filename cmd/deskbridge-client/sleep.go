@@ -62,7 +62,7 @@ func squeeze(fb []byte, w, h int) *putAway {
 	p := &putAway{w: w, h: h, strips: make([]strip, (h+stripRows-1)/stripRows)}
 	each(len(p.strips), func(i int) {
 		r := proto.Rect{X: 0, Y: i * stripRows, W: w, H: min(stripRows, h-i*stripRows)}
-		kind, data := proto.EncodeRect(fb, w, r, 85)
+		kind, data := proto.EncodeRect(fb, w, r, 85|proto.WithZstd)
 		p.strips[i] = strip{r, kind, data}
 	})
 	for _, s := range p.strips {

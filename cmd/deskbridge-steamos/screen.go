@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/recorder"
 )
@@ -356,7 +357,7 @@ func (s *screen) runX11(display, xauthority string) {
 	}
 	s.setInput(x)
 	defer s.setInput(nil)
-	var last []byte
+	var last, pix []byte
 	w, h := x.w, x.h
 	checked := time.Now()
 	for {
@@ -369,10 +370,18 @@ func (s *screen) runX11(display, xauthority string) {
 			if nw, nh, err := x.size(); err != nil {
 				return
 			} else if nw != w || nh != h {
-				w, h, last = nw, nh, nil
+				w, h, last, pix = nw, nh, nil, nil
 			}
 		}
-		pix := make([]byte, w*h*4)
+		// The screen is read into the same piece of memory every time,
+		// and a new piece is taken only when what was read differs from
+		// the last picture given out (which whoever was given it may
+		// still be looking at). A screen that is not changing then costs
+		// no memory at all, where it used to cost a whole picture's worth
+		// for every look.
+		if len(pix) != w*h*4 {
+			pix = make([]byte, w*h*4)
+		}
 		if err := x.grab(pix, w, h); err != nil {
 			// Usually the display changing size under the request, or
 			// the session ending.
@@ -385,11 +394,11 @@ func (s *screen) runX11(display, xauthority string) {
 			continue
 		}
 		if last == nil || !bytes.Equal(pix, last) {
-			last = pix
-			s.publish(pix, w, h)
+			last, pix = pix, nil
+			s.publish(last, w, h)
 		}
 		interval := time.Second / time.Duration(min(max(s.fps.Load(), 1), 60))
-		if d := interval - time.Since(start); d > 0 {
+		if d := pace.Rest(interval, time.Since(start), time.Since(time.Unix(0, inputAt.Load()))); d > 0 {
 			time.Sleep(d)
 		}
 	}

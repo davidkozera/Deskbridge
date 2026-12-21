@@ -64,6 +64,7 @@ func newPresenter(l *link, video *videoSink) *playout.Queue {
 		video.mu.Lock()
 		video.handle(frame)
 		video.mu.Unlock()
+		proto.Release(frame) // decoded: its memory can be used for a later message
 		// How long a frame takes to decode and draw, smoothed: what the
 		// autopilot goes by (see keepUpTick).
 		// (Not counting the odd frame that takes far longer than the

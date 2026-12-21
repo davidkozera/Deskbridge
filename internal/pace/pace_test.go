@@ -164,3 +164,24 @@ func TestRecovers(t *testing.T) {
 		t.Errorf("still held back to %.1f Mbit/s on a link that became quick", rate/1e6)
 	}
 }
+
+func TestRest(t *testing.T) {
+	ms := time.Millisecond
+	for _, c := range []struct {
+		interval, spent, sinceInput, want time.Duration
+	}{
+		{33 * ms, 5 * ms, time.Hour, 28 * ms},               // nothing done lately: the beat as asked
+		{33 * ms, 5 * ms, 10 * ms, 3250 * time.Microsecond}, // just typed: a quarter of the beat
+		{33 * ms, 20 * ms, 10 * ms, 0},                      // and that much has passed already: now
+		{100 * ms, 0, 100 * ms, 25 * ms},                    // at ten a second, forty for a moment
+		{10 * ms, 0, 10 * ms, 8 * ms},                       // never quicker than the quickest
+		{4 * ms, 0, 10 * ms, 4 * ms},                        // unless the beat asked for is quicker still
+		{33 * ms, 5 * ms, Eager, 28 * ms},                   // the moment has passed
+		{33 * ms, 50 * ms, time.Hour, 0},                    // late already: no wait, never a negative one
+		{33 * ms, 5 * ms, -time.Second, 28 * ms},            // a clock that went backwards hurries nothing
+	} {
+		if got := Rest(c.interval, c.spent, c.sinceInput); got != c.want {
+			t.Errorf("Rest(%v, %v, %v) = %v, want %v", c.interval, c.spent, c.sinceInput, got, c.want)
+		}
+	}
+}

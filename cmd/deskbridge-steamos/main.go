@@ -313,7 +313,7 @@ func runRelay() {
 	serve := relayServe
 	go func() {
 		last := ""
-		relay.Listen(ctx, r.address, r.key, r.id, func(nc net.Conn) { serve(nc) }, func(connected bool, note string) {
+		relay.Listen(ctx, r.address, r.key, r.id, func(nc net.Conn) { serve(farConn{nc}) }, func(connected bool, note string) {
 			now := "relay: connected to " + r.address + "; this Deck can be reached through it"
 			if !connected {
 				now = "relay: not connected to " + r.address + " (" + note + "); trying again"
@@ -474,3 +474,7 @@ func main() {
 		fmt.Println("Use: deskbridge-steamos install | password | status | uninstall   (or no word, to run it in this terminal)")
 	}
 }
+
+// farConn marks a connection that came through the relay: one from across
+// the internet, which may be slow.
+type farConn struct{ net.Conn }
