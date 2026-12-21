@@ -1,6 +1,11 @@
 /* A stand-in for gamescope's PipeWire video source, for testing pwgrab
  * where there is no Steam Deck: a "gamescope" node offering BGRx frames of
- * a fixed size, allocated the way gamescope's are. Not shipped. */
+ * a fixed size, allocated the way gamescope's are. Not shipped.
+ *
+ * With FAKESCOPE_DAMAGE set it behaves as a Wayland desktop does instead:
+ * the picture is a still background with one white block moving across
+ * it, and each frame says which parts changed (where the block was and
+ * where it is now). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +22,14 @@ struct data {
 	struct spa_hook listener;
 	struct spa_source *timer;
 	uint32_t n;
+	int damage;
 };
+
+#define BLOCK_W 120
+#define BLOCK_H 80
+#define BLOCK_Y 300
+
+static uint32_t block_x(uint32_t n) { return (n * 13) % (W - BLOCK_W); }
 
 static void on_process(void *userdata)
 {
@@ -27,7 +39,29 @@ static void on_process(void *userdata)
 		return;
 	struct spa_buffer *buf = b->buffer;
 	uint8_t *p = buf->datas[0].data;
-	if (p) {
+	if (p && d->damage) {
+		uint32_t bx = block_x(d->n), was = block_x(d->n ? d->n - 1 : 0);
+		for (uint32_t y = 0; y < H; y++)
+			for (uint32_t x = 0; x < W; x++) {
+				uint8_t *o = p + (size_t)(y * W + x) * 4;
+				int in = y >= BLOCK_Y && y < BLOCK_Y + BLOCK_H && x >= bx && x < bx + BLOCK_W;
+				o[0] = in ? 255 : (uint8_t)x; o[1] = in ? 255 : (uint8_t)y; o[2] = in ? 255 : 7; o[3] = 0;
+			}
+		buf->datas[0].chunk->offset = 0;
+		buf->datas[0].chunk->size = W * H * 4;
+		buf->datas[0].chunk->stride = W * 4;
+		struct spa_meta *m = spa_buffer_find_meta(buf, SPA_META_VideoDamage);
+		if (m) {
+			struct spa_meta_region *r = spa_meta_first(m);
+			uint32_t room = m->size / sizeof(*r), i = 0;
+			if (d->n > 0 && i < room)
+				r[i++].region = SPA_REGION(was, BLOCK_Y, BLOCK_W, BLOCK_H);
+			if (i < room)
+				r[i++].region = SPA_REGION(bx, BLOCK_Y, BLOCK_W, BLOCK_H);
+			if (i < room)
+				r[i].region = SPA_REGION(0, 0, 0, 0); /* the end of the list */
+		}
+	} else if (p) {
 		/* Every pixel says where it is and which frame this is. */
 		for (uint32_t y = 0; y < H; y++)
 			for (uint32_t x = 0; x < W; x++) {
@@ -67,7 +101,7 @@ static void on_param(void *userdata, uint32_t id, const struct spa_pod *param)
 		return;
 	uint8_t buffer[512];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-	const struct spa_pod *params[1];
+	const struct spa_pod *params[2];
 	params[0] = spa_pod_builder_add_object(&b,
 		SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
 		SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 1, 8),
@@ -75,7 +109,14 @@ static void on_param(void *userdata, uint32_t id, const struct spa_pod *param)
 		SPA_PARAM_BUFFERS_size, SPA_POD_Int(W * H * 4),
 		SPA_PARAM_BUFFERS_stride, SPA_POD_Int(W * 4),
 		SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << SPA_DATA_MemFd));
-	pw_stream_update_params(d->stream, params, 1);
+	params[1] = spa_pod_builder_add_object(&b,
+		SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+		SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoDamage),
+		SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(
+			sizeof(struct spa_meta_region) * 16,
+			sizeof(struct spa_meta_region) * 1,
+			sizeof(struct spa_meta_region) * 16));
+	pw_stream_update_params(d->stream, params, d->damage ? 2 : 1);
 }
 
 static const struct pw_stream_events events = {
@@ -88,6 +129,7 @@ static const struct pw_stream_events events = {
 int main(int argc, char *argv[])
 {
 	struct data d = { 0 };
+	d.damage = getenv("FAKESCOPE_DAMAGE") != NULL;
 	pw_init(&argc, &argv);
 	d.loop = pw_main_loop_new(NULL);
 	d.timer = pw_loop_add_timer(pw_main_loop_get_loop(d.loop), on_timeout, &d);

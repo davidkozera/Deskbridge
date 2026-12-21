@@ -10,9 +10,18 @@
  * misbehaves, only the picture is lost and the server can say why.
  *
  * Output: for every frame, a 24-byte header
- *     "DBGF", width u32, height u32, sequence u64, reserved u32
- * (little-endian) followed by width*height*4 bytes of pixels, in rows from
- * the top, each pixel blue, green, red and one unused byte.
+ *     "DBGF", width u32, height u32, sequence u64, parts u32
+ * (little-endian). With parts 0, width*height*4 bytes of pixels follow, in
+ * rows from the top, each pixel blue, green, red and one unused byte: the
+ * whole frame.
+ *
+ * With parts N (1 to 32), only what changed since the frame before
+ * follows: N rectangles (x, y, width, height, each u32), then the pixels
+ * of each rectangle in turn, in rows. This is sent when the source says
+ * which parts of its picture it redrew (a Wayland desktop does; gamescope
+ * does not), and saves copying a whole screen for a blinking cursor. A
+ * whole frame is still sent every few seconds, so that nothing the source
+ * failed to mention could stay wrong.
  *
  * Anything worth telling the person goes to standard error, one line each.
  *
@@ -39,6 +48,8 @@
 #include <spa/param/video/type-info.h>
 #include <pipewire/pipewire.h>
 
+#define MAX_PARTS 32
+
 struct grab {
 	struct pw_main_loop *loop;
 	struct pw_stream *stream;
@@ -51,7 +62,49 @@ struct grab {
 	uint8_t *out;
 	size_t out_cap;
 	int failed;
+
+	/* What the source has said changed since the last frame written:
+	 * rectangles, or (damage_all) no telling, so everything. */
+	struct { uint32_t x, y, w, h; } damage[MAX_PARTS];
+	int damage_n;
+	int damage_all;
+	uint64_t whole_ns; /* when a whole frame was last written */
+	uint32_t whole_w, whole_h; /* and its size */
 };
+
+/* note_damage adds what a buffer says changed to what is still to be
+ * written. Every buffer is asked, including ones that are then skipped,
+ * since each speaks only of the change from the one before it. */
+static void note_damage(struct grab *g, struct spa_buffer *buf)
+{
+	struct spa_meta *m;
+	struct spa_meta_region *r;
+	int any = 0;
+
+	if (g->damage_all)
+		return;
+	m = spa_buffer_find_meta(buf, SPA_META_VideoDamage);
+	if (m == NULL) {
+		g->damage_all = 1;
+		return;
+	}
+	spa_meta_for_each(r, m) {
+		if (!spa_meta_region_is_valid(r))
+			break;
+		if (r->region.position.x < 0 || r->region.position.y < 0 || g->damage_n == MAX_PARTS) {
+			g->damage_all = 1;
+			return;
+		}
+		g->damage[g->damage_n].x = (uint32_t)r->region.position.x;
+		g->damage[g->damage_n].y = (uint32_t)r->region.position.y;
+		g->damage[g->damage_n].w = r->region.size.width;
+		g->damage[g->damage_n].h = r->region.size.height;
+		g->damage_n++;
+		any = 1;
+	}
+	if (!any)
+		g->damage_all = 1; /* it did not say: take it that anything may have changed */
+}
 
 static uint64_t now_ns(void)
 {
@@ -116,6 +169,86 @@ static void nv12_rows(struct grab *g, const uint8_t *src, uint32_t stride, size_
 	}
 }
 
+/* pack_parts fills g->out with a frame holding only the rectangles that
+ * changed, and returns its length; 0 if a whole frame should be sent
+ * instead (a layout this cannot pick parts out of, or so much changed
+ * that the whole is as quick). */
+static size_t pack_parts(struct grab *g, struct spa_data *d, const uint8_t *src, size_t avail, uint32_t w, uint32_t h)
+{
+	int swap, n = 0;
+	int32_t stride = d->chunk->stride;
+	size_t area = 0, at;
+	struct { uint32_t x, y, w, h; } part[MAX_PARTS];
+
+	switch (g->info.format) {
+	case SPA_VIDEO_FORMAT_BGRx:
+	case SPA_VIDEO_FORMAT_BGRA:
+		swap = 0;
+		break;
+	case SPA_VIDEO_FORMAT_RGBx:
+	case SPA_VIDEO_FORMAT_RGBA:
+		swap = 1;
+		break;
+	default:
+		return 0;
+	}
+	if (stride <= 0)
+		stride = (int32_t)(w * 4);
+	if ((size_t)stride < (size_t)w * 4 || (size_t)stride * (h - 1) + (size_t)w * 4 > avail)
+		return 0;
+	for (int i = 0; i < g->damage_n; i++) {
+		uint32_t x = g->damage[i].x, y = g->damage[i].y, pw = g->damage[i].w, ph = g->damage[i].h;
+		if (x >= w || y >= h)
+			continue;
+		if (pw > w - x)
+			pw = w - x;
+		if (ph > h - y)
+			ph = h - y;
+		if (pw == 0 || ph == 0)
+			continue;
+		part[n].x = x;
+		part[n].y = y;
+		part[n].w = pw;
+		part[n].h = ph;
+		n++;
+		area += (size_t)pw * ph;
+	}
+	if (n == 0 || area > (size_t)w * h / 2)
+		return 0;
+	memcpy(g->out, "DBGF", 4);
+	put32(g->out + 4, w);
+	put32(g->out + 8, h);
+	put32(g->out + 12, (uint32_t)g->seq);
+	put32(g->out + 16, (uint32_t)(g->seq >> 32));
+	put32(g->out + 20, (uint32_t)n);
+	at = 24;
+	for (int i = 0; i < n; i++) {
+		put32(g->out + at, part[i].x);
+		put32(g->out + at + 4, part[i].y);
+		put32(g->out + at + 8, part[i].w);
+		put32(g->out + at + 12, part[i].h);
+		at += 16;
+	}
+	for (int i = 0; i < n; i++) {
+		for (uint32_t y = 0; y < part[i].h; y++) {
+			const uint8_t *s = src + (size_t)stride * (part[i].y + y) + (size_t)part[i].x * 4;
+			uint8_t *o = g->out + at;
+			if (!swap) {
+				memcpy(o, s, (size_t)part[i].w * 4);
+			} else {
+				for (uint32_t x = 0; x < part[i].w; x++) {
+					o[x * 4] = s[x * 4 + 2];
+					o[x * 4 + 1] = s[x * 4 + 1];
+					o[x * 4 + 2] = s[x * 4];
+					o[x * 4 + 3] = 255;
+				}
+			}
+			at += (size_t)part[i].w * 4;
+		}
+	}
+	return at;
+}
+
 static void on_process(void *userdata)
 {
 	struct grab *g = userdata;
@@ -126,6 +259,7 @@ static void on_process(void *userdata)
 		if (b)
 			pw_stream_queue_buffer(g->stream, b);
 		b = next;
+		note_damage(g, b->buffer);
 	}
 	if (!b)
 		return;
@@ -150,12 +284,26 @@ static void on_process(void *userdata)
 		const uint8_t *src = (const uint8_t *)d->data + off;
 		if (w == 0 || h == 0 || w > 16384 || h > 16384)
 			goto done;
-		if (g->out_cap < need + 24) {
+		if (g->out_cap < need + 24 + MAX_PARTS * 16) {
 			free(g->out);
-			g->out = malloc(need + 24);
-			g->out_cap = g->out ? need + 24 : 0;
+			g->out = malloc(need + 24 + MAX_PARTS * 16);
+			g->out_cap = g->out ? need + 24 + MAX_PARTS * 16 : 0;
 			if (!g->out)
 				goto done;
+		}
+		/* Only what changed, if the source said what that was, a whole
+		 * frame of this size has gone before, and not too long ago. */
+		if (!g->damage_all && g->damage_n > 0 && g->whole_w == w && g->whole_h == h &&
+		    t - g->whole_ns < 3000000000ull) {
+			size_t n = pack_parts(g, d, src, avail, w, h);
+			if (n > 0) {
+				g->seq++;
+				g->last_ns = t;
+				g->damage_n = 0;
+				if (write_all(g->out, n) < 0)
+					pw_main_loop_quit(g->loop);
+				goto done;
+			}
 		}
 		uint8_t *px = g->out + 24;
 		/* nv12_rows writes through g->out as the pixel area. */
@@ -215,6 +363,11 @@ static void on_process(void *userdata)
 			put32(whole + 20, 0);
 			g->seq++;
 			g->last_ns = t;
+			g->damage_n = 0;
+			g->damage_all = 0;
+			g->whole_ns = t;
+			g->whole_w = w;
+			g->whole_h = h;
 			if (write_all(whole, need + 24) < 0) {
 				/* The server has gone. */
 				pw_main_loop_quit(g->loop);
@@ -248,11 +401,23 @@ static void on_param_changed(void *userdata, uint32_t id, const struct spa_pod *
 	 * memory, not ones that live on the graphics chip. */
 	uint8_t buffer[512];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-	const struct spa_pod *params[1];
+	const struct spa_pod *params[2];
 	params[0] = spa_pod_builder_add_object(&b,
 		SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
 		SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int((1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd)));
-	pw_stream_update_params(g->stream, params, 1);
+	/* And, with each, a note of which parts of the picture changed, from
+	 * a source that keeps one. */
+	params[1] = spa_pod_builder_add_object(&b,
+		SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+		SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoDamage),
+		SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(
+			sizeof(struct spa_meta_region) * 16,
+			sizeof(struct spa_meta_region) * 1,
+			sizeof(struct spa_meta_region) * 16));
+	pw_stream_update_params(g->stream, params, 2);
+	/* A new format: whatever went before no longer counts. */
+	g->damage_all = 1;
+	g->whole_w = g->whole_h = 0;
 }
 
 static void on_state_changed(void *userdata, enum pw_stream_state old, enum pw_stream_state state, const char *error)

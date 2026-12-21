@@ -97,6 +97,31 @@ func TestLiveServer(t *testing.T) {
 		if w != 1280 || h != 800 || bad > 0 {
 			t.Fatal("the picture is not the one that was sent")
 		}
+	case "fakedamage":
+		// A still background where every pixel says where it is, and one
+		// white block crossing it (see pwgrab/fakescope.c). The block must
+		// be there once and only once: a part of the picture left stale
+		// would show as a second block, or a gap in the background.
+		white, wrong := 0, 0
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				o := (y*w + x) * 4
+				if fb[o] > 215 && fb[o+1] > 215 && fb[o+2] > 215 && y >= 290 && y < 390 {
+					white++
+					continue
+				}
+				db, dg, dr := int(fb[o])-x&255, int(fb[o+1])-y&255, int(fb[o+2])-7
+				if db < -48 || db > 48 || dg < -48 || dg > 48 || dr < -48 || dr > 48 {
+					wrong++
+				}
+			}
+		}
+		t.Logf("%d white pixels (the block is %d), %d pixels of background wrong", white, 120*80, wrong)
+		// The background's own blue reaches 255 at the right of each
+		// 256-pixel band, so a little of it counts as white.
+		if w != 1280 || h != 800 || white < 120*80*9/10 || white > 120*80*14/10 || wrong > 400 {
+			t.Fatal("the picture is not the one that was sent")
+		}
 	case "nonblank":
 		seen := map[byte]bool{}
 		for i := 0; i < len(fb); i += 4 * 97 {
@@ -213,5 +238,112 @@ func TestLiveUpdate(t *testing.T) {
 	t.Log("after:", after)
 	if after != version+" (SteamOS)" {
 		t.Fatal("the server did not come back as the new version")
+	}
+}
+
+// TestLiveVideo watches a server whose screen is busy (the script that
+// drives it plays a film on the display) and checks that the motion comes
+// as video: frames that carry their capture times, in a stream that a
+// decoder accepts, followed by a crisp redraw once the motion stops.
+func TestLiveVideo(t *testing.T) {
+	addr := os.Getenv("DESKBRIDGE_TEST_ADDR")
+	if addr == "" || os.Getenv("DESKBRIDGE_TEST_VIDEO") == "" {
+		t.Skip("no busy server to test against")
+	}
+	nc, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	tc, err := proto.ClientHandshake(nc, proto.DeriveKey(os.Getenv("DESKBRIDGE_TEST_PASSWORD")))
+	if err != nil {
+		t.Fatal("handshake:", err)
+	}
+	c := proto.NewConn(tc)
+	// 30 frames a second, quality 80, sound off, video on, both codecs.
+	c.Send(proto.MsgSettings, true, []byte{30, 80, 0, 0, 0, 1, proto.CodecH264 | proto.CodecHEVC, 0})
+	var (
+		stream              []byte
+		stamps              []uint32
+		stamp               uint32
+		stamped             bool
+		videoFrames, tiles  int
+		tilesAfterVideo     int
+		codec               byte
+		vw, vh              int
+		first               = true
+		unstamped, notKeyed int
+		lastVideo           time.Time
+	)
+	deadline := time.Now().Add(14 * time.Second)
+	for time.Now().Before(deadline) {
+		tc.SetReadDeadline(deadline)
+		typ, p, err := c.Read()
+		if err != nil {
+			break
+		}
+		switch typ {
+		case proto.MsgStamp:
+			stamp, stamped = binary.LittleEndian.Uint32(p), true
+		case proto.MsgVideo:
+			n := int(binary.LittleEndian.Uint16(p[6:]))
+			if first {
+				first = false
+				if p[0]&3 != 3 {
+					notKeyed++
+				}
+				codec, vw, vh = p[1], int(binary.LittleEndian.Uint16(p[2:])), int(binary.LittleEndian.Uint16(p[4:]))
+			}
+			if !stamped {
+				unstamped++
+			} else {
+				stamps = append(stamps, stamp)
+			}
+			stamped = false
+			stream = append(stream, p[8+8*n:]...)
+			videoFrames++
+			lastVideo = time.Now()
+		case proto.MsgRect:
+			tiles++
+			if videoFrames > 0 {
+				tilesAfterVideo++
+			}
+		case proto.MsgFrameEnd:
+			c.Send(proto.MsgAck, true)
+		case proto.MsgNotice:
+			t.Logf("notice %d: %s", p[0], p[1:])
+		}
+		// The film stops part of the way through (the script sees to
+		// that); a second and a half after the last video frame, enough
+		// has been seen.
+		if videoFrames > 30 && time.Since(lastVideo) > 1500*time.Millisecond {
+			break
+		}
+	}
+	t.Logf("%d video frames (codec %d, %d by %d), %d tiles in all, %d after video began", videoFrames, codec, vw, vh, tiles, tilesAfterVideo)
+	if videoFrames < 30 {
+		t.Fatalf("only %d frames of video arrived", videoFrames)
+	}
+	if unstamped > 0 || notKeyed > 0 {
+		t.Fatalf("%d frames had no capture time; the stream's first frame flagged wrongly: %d", unstamped, notKeyed)
+	}
+	// Capture times go up, about a thirtieth of a second apart.
+	for i := 1; i < len(stamps); i++ {
+		if stamps[i] < stamps[i-1] {
+			t.Fatalf("capture times go backwards: %d then %d", stamps[i-1], stamps[i])
+		}
+	}
+	span := float64(stamps[len(stamps)-1]-stamps[0]) / float64(len(stamps)-1)
+	t.Logf("capture times are %.1f ms apart on average", span)
+	if span < 20 || span > 60 {
+		t.Errorf("frames are %.1f ms apart, not about 33", span)
+	}
+	if tilesAfterVideo == 0 {
+		t.Error("nothing was redrawn crisply after the video stopped")
+	}
+	if out := os.Getenv("DESKBRIDGE_TEST_STREAM"); out != "" {
+		if err := os.WriteFile(out, stream, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

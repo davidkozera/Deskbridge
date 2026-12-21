@@ -205,9 +205,20 @@ STEAM DECK
   mouse, and the end of its log.
 
   What is different from a Windows server:
-  - The picture is sent as still tiles only; there is no video for
-    motion yet, so fast games are slow to follow and cost the Deck some
-    of its processor. It suits menus, settings and slower games.
+  - Motion (a game, a film) is sent as video from 1.14.0, as a Windows
+    server does, with the same even timing and sound kept in step
+    (see "WATCHING VIDEO"). The Deck encodes it with ffmpeg, which
+    SteamOS has: on the Deck's graphics hardware where that works
+    (H.265 if the client can show it, otherwise H.264), and otherwise
+    on its processor (H.264), which takes some of it away from the
+    game. The client's pane says which is in use, and
+    "deskbridge-steamos status" shows what the Deck found it could do.
+    If ffmpeg is missing or nothing works, motion goes as changed
+    tiles as before, and the log says why.
+  - In Desktop mode on Wayland, the desktop says which parts of the
+    screen it redrew, and only those are fetched, so a still desktop
+    costs the Deck very little. (Game mode and X11 do not say; there
+    the whole screen is fetched each time, as before.)
   - Game mode's mouse: the Deck's pointer can only be told how far to
     move, so it is run into the top left corner now and then to be sure
     where it is. In a game drawn smaller than the screen, clicks land

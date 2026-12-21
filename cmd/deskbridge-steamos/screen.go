@@ -33,6 +33,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"deskbridge/internal/proto"
 )
 
 //go:embed pwgrab/deskbridge-pwgrab
@@ -44,6 +46,14 @@ type frame struct {
 	pix  []byte
 	w, h int
 	gen  uint64
+}
+
+// change is what is known of how one frame differs from the one before
+// it: if known, only inside areas.
+type change struct {
+	gen   uint64
+	areas []proto.Rect
+	known bool
 }
 
 // input is a way of working the keyboard and mouse.
@@ -63,6 +73,7 @@ const (
 )
 
 type screen struct {
+	changes []change // how each of the last frames differs from the one before, oldest first
 	mu      sync.Mutex
 	cond    *sync.Cond
 	cur     *frame
@@ -100,13 +111,47 @@ func (s *screen) watched() bool {
 	return s.viewers > 0
 }
 
-func (s *screen) publish(pix []byte, w, h int) {
+func (s *screen) publish(pix []byte, w, h int) { s.publishChange(pix, w, h, nil, false) }
+
+// publishChange makes a frame the current one. With known, the frame
+// differs from the one before it only inside areas.
+func (s *screen) publishChange(pix []byte, w, h int, areas []proto.Rect, known bool) {
 	s.mu.Lock()
 	s.gen++
 	s.cur = &frame{pix, w, h, s.gen}
+	if s.changes = append(s.changes, change{s.gen, areas, known}); len(s.changes) > 120 {
+		s.changes = append(s.changes[:0], s.changes[60:]...)
+	}
 	s.problem = ""
 	s.mu.Unlock()
 	s.cond.Broadcast()
+}
+
+// changedBetween says where frame to differs from the earlier frame from,
+// if that is known for every frame between the two: a client that takes
+// every second frame needs both frames' changes. ok is false if it is not
+// known, and then the frames have to be compared in full.
+func (s *screen) changedBetween(from, to uint64) (areas []proto.Rect, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if to <= from || to-from > 60 {
+		return nil, false
+	}
+	found := uint64(0)
+	for _, c := range s.changes {
+		if c.gen <= from || c.gen > to {
+			continue
+		}
+		if !c.known {
+			return nil, false
+		}
+		areas = append(areas, c.areas...)
+		found++
+	}
+	if found != to-from || len(areas) > 400 {
+		return nil, false
+	}
+	return areas, true
 }
 
 func (s *screen) say(how, problem string) {
@@ -473,6 +518,8 @@ func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, n
 
 	r := bufio.NewReaderSize(out, 1<<20)
 	var head [24]byte
+	var last []byte // the frame before, which a frame of only the changed parts is laid over
+	saidParts := false
 	for {
 		if _, err := io.ReadFull(r, head[:]); err != nil {
 			break
@@ -486,16 +533,63 @@ func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, n
 			break
 		}
 		pix := make([]byte, w*h*4)
-		if _, err := io.ReadFull(r, pix); err != nil {
-			break
+		// Either the whole frame follows, or only the parts of it that
+		// changed (see the helper's own notes on what it writes).
+		var areas []proto.Rect
+		parts := int(binary.LittleEndian.Uint32(head[20:]))
+		if parts == 0 {
+			if _, err := io.ReadFull(r, pix); err != nil {
+				break
+			}
+		} else {
+			if !saidParts {
+				saidParts = true
+				log.Print("screen: the source says which parts of the picture change; only those are fetched")
+			}
+			if parts > 32 || len(last) != len(pix) {
+				log.Print("screen: the helper sent part of a frame with no frame to add it to")
+				break
+			}
+			var list [32 * 16]byte
+			if _, err := io.ReadFull(r, list[:parts*16]); err != nil {
+				break
+			}
+			bad := false
+			for i := 0; i < parts; i++ {
+				q := list[i*16:]
+				a := proto.Rect{X: int(binary.LittleEndian.Uint32(q)), Y: int(binary.LittleEndian.Uint32(q[4:])),
+					W: int(binary.LittleEndian.Uint32(q[8:])), H: int(binary.LittleEndian.Uint32(q[12:]))}
+				if a.W < 1 || a.H < 1 || a.X < 0 || a.Y < 0 || a.X > w-a.W || a.Y > h-a.H {
+					bad = true
+					break
+				}
+				areas = append(areas, a)
+			}
+			if bad {
+				log.Print("screen: the helper sent a part that does not fit the frame")
+				break
+			}
+			copy(pix, last)
+			failed := false
+			for _, a := range areas {
+				for y := a.Y; y < a.Y+a.H && !failed; y++ {
+					o := (y*w + a.X) * 4
+					_, err := io.ReadFull(r, pix[o:o+a.W*4])
+					failed = err != nil
+				}
+			}
+			if failed {
+				break
+			}
 		}
+		last = pix
 		if frames.Add(1) == 1 {
 			log.Printf("screen: picture arriving, %dx%d", w, h)
 		}
 		if sized != nil {
 			sized(w, h)
 		}
-		s.publish(pix, w, h)
+		s.publishChange(pix, w, h, areas, parts > 0)
 	}
 	close(done)
 	cmd.Process.Kill()
