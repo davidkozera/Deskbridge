@@ -85,6 +85,10 @@ var workerMode bool
 
 type session struct {
 	c           *proto.Conn
+	began       time.Time      // what video frames' capture times are counted from
+	again       func(net.Conn) // serves another connection from the same client (see direct.go)
+	directBusy  atomic.Bool    // a direct connection is being arranged
+	directTries atomic.Int32   // how many have been asked for
 	pending     atomic.Int32
 	link        pace.Meter   // how much the connection carries, learned from acknowledgements
 	fps         atomic.Int32 // these three can be changed live by the client
@@ -307,7 +311,8 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		serveMaintenance(tc, remote)
 		return
 	}
-	s := &session{c: proto.NewConn(tc), done: make(chan struct{}), remote: hostOf(remote)}
+	s := &session{c: proto.NewConn(tc), done: make(chan struct{}), remote: hostOf(remote), began: time.Now()}
+	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 	s.fps.Store(int32(*flagFPS))
 	s.quality.Store(int32(*flagQuality))
 	s.audioOn.Store(true)
@@ -601,6 +606,8 @@ func inputLoop(s *session, peer clipPeer) {
 			takeControl(s)
 		case proto.MsgWake:
 			wakeFor(s, p)
+		case proto.MsgDirect:
+			go directFor(s, p)
 		case proto.MsgRelaySet:
 			// From a client that has given this PC's password, so it may
 			// decide how this PC can be reached.
@@ -795,6 +802,7 @@ func videoLoop(s *session) {
 		if ok {
 			same, ok = c.grab(s.fastCapture.Load(), int(min(interval, 40*time.Millisecond)/time.Millisecond))
 		}
+		captured := time.Now() // when this picture came off the screen
 		if ok && c.fast != toldFast {
 			toldFast = c.fast
 			note := "Screen capture: standard."
@@ -866,7 +874,12 @@ func videoLoop(s *session) {
 		if !same || prev == nil || recheck {
 			// Fast capture already knows when nothing changed; otherwise
 			// compare with the last frame sent.
-			rects = proto.DirtyRects(c.pix, prev, c.w, c.h, 64)
+			if c.areasKnown && !same && !recheck && prev != nil {
+				// Fast capture said where the changes are: look only there.
+				rects = proto.DirtyRectsIn(c.pix, prev, c.w, c.h, 64, c.areas)
+			} else {
+				rects = proto.DirtyRects(c.pix, prev, c.w, c.h, 64)
+			}
 			recheck = false
 		}
 		// How much changed, leaving out what is only waiting its turn to
@@ -890,7 +903,7 @@ func videoLoop(s *session) {
 		case useVideo:
 			clear(owed) // video draws the whole picture
 			if len(rects) > 0 {
-				sent, err := vid.send(c.pix, c.w, rects)
+				sent, err := vid.send(c.pix, c.w, rects, captured)
 				if err != nil {
 					if s.closed() {
 						return
@@ -907,8 +920,19 @@ func videoLoop(s *session) {
 					}
 				}
 			}
-			if d := interval - time.Since(start); d > 0 {
-				time.Sleep(d)
+			// Video keeps time with what is playing on the screen. Fast
+			// capture hands over each picture as Windows presents it, so
+			// rest for most of a frame's time counted from this picture,
+			// then wait for the next one to be presented: frames are then
+			// taken in step with the video's own, where a fixed timer
+			// drifts against them and so repeats one now and then and
+			// skips another.
+			pause := interval - time.Since(start)
+			if c.fast && !same {
+				pause = interval*85/100 - time.Since(captured)
+			}
+			if pause > 0 {
+				time.Sleep(pause)
 			}
 			continue
 		}

@@ -635,6 +635,7 @@ func connectFinished(res *connectResult) {
 		rememberComputer(tb)
 	}
 	saveSettings()
+	tryDirect(tb) // a relayed connection is tried for a direct path (see direct.go)
 	if tb != active {
 		pInvalidateRect.Call(hTabs, 0, 0)
 		refreshUpdate()

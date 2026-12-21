@@ -242,7 +242,11 @@ func (m *motionVideo) decide(area, w, h int, fresh bool, interval time.Duration,
 // send encodes the captured frame and sends what the encoder produced,
 // together with the areas that changed so the client redraws only those.
 // It reports whether anything was sent.
-func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect) (bool, error) {
+// send encodes the picture and sends it as video. captured is when the
+// picture was taken off the screen; it goes ahead of the frame, so that
+// the client can show frames as evenly as they were captured and in step
+// with the sound.
+func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured time.Time) (bool, error) {
 	if m.enc == nil {
 		m.active = false
 		return false, errors.New("no encoder")
@@ -287,7 +291,11 @@ func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect) (bool, erro
 			}
 		}
 		m.areas = m.areas[:0] // sent with the first frame; later ones add nothing
-		m.wroteBytes += int64(len(hdr) + len(p.Data) + 5)
+		m.wroteBytes += int64(len(hdr) + len(p.Data) + 5 + 9)
+		stamp := binary.LittleEndian.AppendUint32(nil, uint32(captured.Sub(m.s.began)/time.Millisecond))
+		if err := m.s.c.Send(proto.MsgStamp, false, stamp); err != nil {
+			return false, err
+		}
 		if err := m.s.c.Send(proto.MsgVideo, false, hdr, p.Data); err != nil {
 			return false, err
 		}

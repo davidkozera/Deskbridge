@@ -29,7 +29,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
+
+	"deskbridge/internal/proto"
 )
 
 var (
@@ -48,17 +51,20 @@ const (
 	dxgiWaitTimeout = 0x887A0027
 
 	// Method numbers in the COM interfaces used.
-	factoryEnumAdapters1   = 12
-	adapterEnumOutputs     = 7
-	outputGetDesc          = 7
-	output1DuplicateOutput = 22
-	duplAcquireNextFrame   = 8
-	duplReleaseFrame       = 14
-	deviceCreateTexture2D  = 5
-	textureGetDesc         = 10
-	contextMap             = 14
-	contextUnmap           = 15
-	contextCopyResource    = 47
+	factoryEnumAdapters1         = 12
+	adapterEnumOutputs           = 7
+	outputGetDesc                = 7
+	output1DuplicateOutput       = 22
+	duplAcquireNextFrame         = 8
+	duplGetFrameDirtyRects       = 9
+	duplGetFrameMoveRects        = 10
+	duplReleaseFrame             = 14
+	deviceCreateTexture2D        = 5
+	textureGetDesc               = 10
+	contextMap                   = 14
+	contextUnmap                 = 15
+	contextCopySubresourceRegion = 46
+	contextCopyResource          = 47
 
 	formatBGRA8     = 87
 	formatBGRA8SRGB = 91
@@ -136,10 +142,14 @@ type dda struct {
 	dupl, staging      uintptr
 	stagingW, stagingH uint32
 	primed             bool
-	left, top          int32  // which monitor
-	seq                uint64 // counts the pictures delivered
-	shared             []byte // the latest picture, while several capturers are watching
-	sharedOK           bool   // shared holds picture number seq
+	left, top          int32     // which monitor
+	seq                uint64    // counts the pictures delivered
+	meta               []byte    // room for what Windows says changed in a frame
+	lastInto           uintptr   // where the last frame was copied to: only that buffer is up to date
+	lastStride         int       // and how long its rows are
+	lastWhole          time.Time // when a frame was last copied whole
+	shared             []byte    // the latest picture, while several capturers are watching
+	sharedOK           bool      // shared holds picture number seq
 }
 
 // The duplications in use, by the corner of the monitor each is of.
@@ -294,30 +304,36 @@ func (d *dda) release() {
 // its new w×h picture into pix at (offX, offY). pix is BGRA, top row first,
 // with rows stride pixels long; it may be larger than one monitor. seen is
 // the caller's own note of which picture it last received, starting at 0.
-func (d *dda) grab(seen *uint64, pix []byte, stride, offX, offY, w, h, waitMs int) (result int) {
+// grab gets the next frame for one capturer. With partial (the capturer's
+// buffer has had every frame so far from here), areas and known come back
+// as from fetch.
+func (d *dda) grab(seen *uint64, pix []byte, stride, offX, offY, w, h, waitMs int, partial bool) (result int, areas []proto.Rect, known bool) {
 	if d.dead.Load() {
-		return ddaLost
+		return ddaLost, nil, false
 	}
 	done := make(chan struct{})
-	d.jobs <- func() { result = d.grabShared(seen, pix, stride, offX, offY, w, h, waitMs); close(done) }
+	d.jobs <- func() {
+		result, areas, known = d.grabShared(seen, pix, stride, offX, offY, w, h, waitMs, partial)
+		close(done)
+	}
 	<-done
 	return
 }
 
 // grabShared serves one capturer, allowing for others sharing the
 // duplication. Duplication thread only.
-func (d *dda) grabShared(seen *uint64, pix []byte, stride, offX, offY, w, h, waitMs int) int {
+func (d *dda) grabShared(seen *uint64, pix []byte, stride, offX, offY, w, h, waitMs int, partial bool) (int, []proto.Rect, bool) {
 	if d.dead.Load() {
-		return ddaLost
+		return ddaLost, nil, false
 	}
 	// Once lost it is no use to anyone. Let go of the display at once, so
 	// that a fresh duplication can be made even while other capturers
 	// still hold this one.
-	fail := func() int {
+	fail := func() (int, []proto.Rect, bool) {
 		d.dead.Store(true)
 		release(d.dupl)
 		d.dupl = 0
-		return ddaLost
+		return ddaLost, nil, false
 	}
 	several := d.users.Load() > 1
 	// A picture another capturer fetched that this one has not had yet.
@@ -329,12 +345,12 @@ func (d *dda) grabShared(seen *uint64, pix []byte, stride, offX, offY, w, h, wai
 		if !several {
 			d.shared, d.sharedOK = nil, false // back to one watcher: no need to keep it
 		}
-		return ddaFrame
+		return ddaFrame, nil, false
 	}
 	if !several {
 		// The only watcher: straight into its own buffer.
 		d.shared, d.sharedOK = nil, false
-		r := d.fetch(pix, stride, offX, offY, w, h, waitMs)
+		r, areas, known := d.fetch(pix, stride, offX, offY, w, h, waitMs, partial)
 		switch r {
 		case ddaFrame:
 			d.seq++
@@ -342,13 +358,15 @@ func (d *dda) grabShared(seen *uint64, pix []byte, stride, offX, offY, w, h, wai
 		case ddaLost:
 			return fail()
 		}
-		return r
+		return r, areas, known
 	}
 	// Several watchers: into the shared picture, from which each takes it.
 	if len(d.shared) != w*h*4 {
 		d.shared, d.sharedOK = make([]byte, w*h*4), false
 	}
-	switch d.fetch(d.shared, w, 0, 0, w, h, waitMs) {
+	// The shared picture gets every frame, so only what changed need be
+	// copied into it; each watcher then takes the whole of it.
+	switch r, _, _ := d.fetch(d.shared, w, 0, 0, w, h, waitMs, true); r {
 	case ddaFrame:
 		d.seq++
 		d.sharedOK = true
@@ -356,9 +374,9 @@ func (d *dda) grabShared(seen *uint64, pix []byte, stride, offX, offY, w, h, wai
 			return fail()
 		}
 		*seen = d.seq
-		return ddaFrame
+		return ddaFrame, nil, false
 	case ddaSame:
-		return ddaSame
+		return ddaSame, nil, false
 	}
 	return fail()
 }
@@ -383,31 +401,97 @@ func copyPicture(pix []byte, stride, offX, offY int, src []byte, w, h int) bool 
 
 // fetch asks Windows for the next picture and copies it into pix.
 // Duplication thread only.
-func (d *dda) fetch(pix []byte, stride, offX, offY, w, h, waitMs int) int {
+// changedAreas asks Windows which parts of the frame just acquired differ
+// from the one before: the areas redrawn, and the places things were
+// moved to (as when a window is dragged). ok is false if it did not say,
+// or said so much that copying everything is as quick.
+func (d *dda) changedAreas(info *frameInfo, w, h int) (areas []proto.Rect, ok bool) {
+	size := info.metadataSize
+	if size == 0 || size > 1<<16 {
+		return nil, false
+	}
+	if uint32(len(d.meta)) < size {
+		d.meta = make([]byte, size)
+	}
+	add := func(l, t, r, b int32) {
+		x0, y0 := max(int(l), 0), max(int(t), 0)
+		x1, y1 := min(int(r), w), min(int(b), h)
+		if x1 > x0 && y1 > y0 {
+			areas = append(areas, proto.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0})
+		}
+	}
+	// Moves first: each is where something came from (a point) and the
+	// rectangle it now covers. Only the rectangle matters here.
+	var used uint32
+	if !hok(hcall(d.dupl, duplGetFrameMoveRects, uintptr(size), uintptr(unsafe.Pointer(&d.meta[0])), uintptr(unsafe.Pointer(&used)))) || used > size {
+		return nil, false
+	}
+	type moveRect struct {
+		srcX, srcY               int32
+		left, top, right, bottom int32
+	}
+	for _, m := range unsafe.Slice((*moveRect)(unsafe.Pointer(&d.meta[0])), int(used)/int(unsafe.Sizeof(moveRect{}))) {
+		add(m.left, m.top, m.right, m.bottom)
+	}
+	used = 0
+	if !hok(hcall(d.dupl, duplGetFrameDirtyRects, uintptr(size), uintptr(unsafe.Pointer(&d.meta[0])), uintptr(unsafe.Pointer(&used)))) || used > size {
+		return nil, false
+	}
+	type dirtyRect struct{ left, top, right, bottom int32 }
+	for _, r := range unsafe.Slice((*dirtyRect)(unsafe.Pointer(&d.meta[0])), int(used)/int(unsafe.Sizeof(dirtyRect{}))) {
+		add(r.left, r.top, r.right, r.bottom)
+	}
+	total := 0
+	for _, a := range areas {
+		total += a.W * a.H
+	}
+	if len(areas) == 0 || len(areas) > 96 || total > w*h/2 {
+		return nil, false
+	}
+	return areas, true
+}
+
+// fetch gets the next frame into pix, a buffer with rows stride pixels
+// long, at (offX, offY).
+//
+// With partial, and if this same buffer was given the frame before, only
+// what changed since then is copied; areas then lists those parts (in the
+// picture's own coordinates) and known is true, meaning nothing outside
+// them differs from the last frame. That makes the cost of a frame follow
+// how much of the screen changed and not how large the screen is. Every
+// few seconds the whole frame is copied regardless, so that if Windows
+// ever under-reported a change it could not stay wrong on the screen.
+func (d *dda) fetch(pix []byte, stride, offX, offY, w, h, waitMs int, partial bool) (result int, areas []proto.Rect, known bool) {
 	var info frameInfo
 	var resource uintptr
 	hr := hcall(d.dupl, duplAcquireNextFrame, uintptr(waitMs), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&resource)))
 	if hr == dxgiWaitTimeout {
-		return ddaSame
+		return ddaSame, nil, false
 	}
 	if !hok(hr) || resource == 0 {
-		return ddaLost // desktop switched, display mode changed, or similar
+		return ddaLost, nil, false // desktop switched, display mode changed, or similar
 	}
 	defer hcall(d.dupl, duplReleaseFrame)
 	defer release(resource)
 	if info.lastPresentTime == 0 && d.primed {
-		return ddaSame // only the mouse pointer moved
+		return ddaSame, nil, false // only the mouse pointer moved
 	}
 
 	var tex uintptr
 	if !hok(hcall(resource, 0, uintptr(unsafe.Pointer(&iidD3D11Texture2D)), uintptr(unsafe.Pointer(&tex)))) || tex == 0 {
-		return ddaLost
+		return ddaLost, nil, false
 	}
 	defer release(tex)
 	var desc textureDesc
 	hcall(tex, textureGetDesc, uintptr(unsafe.Pointer(&desc)))
 	if int(desc.width) != w || int(desc.height) != h || (desc.format != formatBGRA8 && desc.format != formatBGRA8SRGB) {
-		return ddaLost // not the picture we expect; let the caller sort it out
+		return ddaLost, nil, false // not the picture we expect; let the caller sort it out
+	}
+	pitchOK := func(pitch int) bool {
+		return pitch >= w*4 && offX >= 0 && offY >= 0 && offX+w <= stride && len(pix) >= ((offY+h-1)*stride+offX+w)*4
+	}
+	if len(pix) == 0 || !pitchOK(w*4) {
+		return ddaLost, nil, false
 	}
 
 	// The frame is in graphics memory. Copy it to a texture the processor
@@ -419,30 +503,57 @@ func (d *dda) fetch(pix []byte, stride, offX, offY, w, h, waitMs int) int {
 			sampleCount: 1, usage: 3 /* staging */, cpuAccess: 0x20000 /* read */}
 		if !hok(hcall(d.device, deviceCreateTexture2D, uintptr(unsafe.Pointer(&sd)), 0, uintptr(unsafe.Pointer(&d.staging)))) || d.staging == 0 {
 			d.staging = 0
-			return ddaLost
+			return ddaLost, nil, false
 		}
 		d.stagingW, d.stagingH = desc.width, desc.height
+		d.lastInto = 0 // the new texture holds nothing yet
 	}
-	hcall(d.context, contextCopyResource, d.staging, tex)
+	into := uintptr(unsafe.Pointer(&pix[0])) + uintptr((offY*stride+offX)*4)
+	now := time.Now()
+	if partial && d.primed && d.lastInto == into && d.lastStride == stride && now.Sub(d.lastWhole) < 3*time.Second {
+		areas, known = d.changedAreas(&info, w, h)
+	}
+	if known {
+		for _, a := range areas {
+			box := [6]uint32{uint32(a.X), uint32(a.Y), 0, uint32(a.X + a.W), uint32(a.Y + a.H), 1}
+			hcall(d.context, contextCopySubresourceRegion, d.staging, 0, uintptr(a.X), uintptr(a.Y), 0, tex, 0, uintptr(unsafe.Pointer(&box)))
+		}
+	} else {
+		hcall(d.context, contextCopyResource, d.staging, tex)
+		areas = nil
+	}
 	var m mappedSubresource
 	if !hok(hcall(d.context, contextMap, d.staging, 0, 1 /* read */, 0, uintptr(unsafe.Pointer(&m)))) || m.data == nil {
-		return ddaLost
+		d.lastInto = 0
+		return ddaLost, nil, false
 	}
 	pitch, row := int(m.rowPitch), w*4
-	if pitch < row || offX < 0 || offY < 0 || offX+w > stride || len(pix) < ((offY+h-1)*stride+offX+w)*4 {
+	if !pitchOK(pitch) {
 		hcall(d.context, contextUnmap, d.staging, 0)
-		return ddaLost
+		d.lastInto = 0
+		return ddaLost, nil, false
 	}
 	src := unsafe.Slice((*byte)(m.data), pitch*(h-1)+row)
-	if pitch == row && stride == w && offX == 0 {
+	switch {
+	case known:
+		for _, a := range areas {
+			for y := a.Y; y < a.Y+a.H; y++ {
+				o := ((offY+y)*stride + offX + a.X) * 4
+				copy(pix[o:o+a.W*4], src[y*pitch+a.X*4:y*pitch+(a.X+a.W)*4])
+			}
+		}
+	case pitch == row && stride == w && offX == 0:
 		copy(pix[offY*row:], src)
-	} else {
+	default:
 		for y := 0; y < h; y++ {
 			o := ((offY+y)*stride + offX) * 4
 			copy(pix[o:o+row], src[y*pitch:y*pitch+row])
 		}
 	}
 	hcall(d.context, contextUnmap, d.staging, 0)
-	d.primed = true
-	return ddaFrame
+	if !known {
+		d.lastWhole = now
+	}
+	d.primed, d.lastInto, d.lastStride = true, into, stride
+	return ddaFrame, areas, known
 }

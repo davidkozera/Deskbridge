@@ -244,15 +244,17 @@ type link struct {
 	once  sync.Once
 	heard atomic.Int64 // when anything last arrived from the server
 
-	relayed   bool                   // it goes through the relay rather than straight to the server
-	relayInfo atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
-	relayTold bool                   // UI thread: this client has told it which relay to use
-	wakeInfo  atomic.Pointer[[]byte] // the hardware addresses the server says wake it (see wake.go)
-	canWake   atomic.Bool            // it can send wake-ups for other PCs
-	steamos   atomic.Bool            // the server is a Steam Deck
-	linkKbit  atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
-	linkMs    atomic.Int32           // and its round trip, 0 until measured
-	pong      atomic.Bool            // the server answers pings, so silence means the link is dead
+	relayed     bool                   // it goes through the relay rather than straight to the server
+	direct      bool                   // it is a direct connection that took over from a relayed one (see direct.go)
+	directOffer chan []byte            // the server's answer when asked for a direct connection
+	relayInfo   atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
+	relayTold   bool                   // UI thread: this client has told it which relay to use
+	wakeInfo    atomic.Pointer[[]byte] // the hardware addresses the server says wake it (see wake.go)
+	canWake     atomic.Bool            // it can send wake-ups for other PCs
+	steamos     atomic.Bool            // the server is a Steam Deck
+	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
+	linkMs      atomic.Int32           // and its round trip, 0 until measured
+	pong        atomic.Bool            // the server answers pings, so silence means the link is dead
 
 	// The remote screen. Decoders writing disjoint areas share the read
 	// lock; the painter and resizes take the write lock.
@@ -281,7 +283,7 @@ type link struct {
 
 func newLink(id uintptr, c *proto.Conn, name string) *link {
 	l := &link{id: id, c: c, name: name, out: make(chan [2][]byte, 2048), bulk: make(chan [2][]byte, 2),
-		done: make(chan struct{}), updateResult: make(chan []byte, 1)}
+		done: make(chan struct{}), updateResult: make(chan []byte, 1), directOffer: make(chan []byte, 1)}
 	l.heard.Store(time.Now().UnixNano())
 	l.cursor.Store(arrow)
 	l.inControl.Store(true)
@@ -968,6 +970,7 @@ func saveSettings() {
 		"remember=" + b(checked(hRemember)),
 		"channel=" + update.ChannelKey(int(releaseChannel.Load())),
 		"barpinned=" + b(barPinned),
+		"lipsync=" + strconv.Itoa(int(lipSync.Load())),
 		"baroffset=" + strconv.Itoa(barOffset*96/dpi),
 	}
 	if relayAddress != "" {
@@ -1047,6 +1050,10 @@ func loadSettings() {
 			setChecked(hRemember, v == "1")
 		case "channel":
 			releaseChannel.Store(int32(update.ChannelFromKey(v)))
+		case "lipsync":
+			if n >= -200 && n <= 300 {
+				lipSync.Store(int32(n))
+			}
 		case "barpinned":
 			barPinned = v == "1"
 		case "baroffset":
@@ -1165,11 +1172,15 @@ func videoNote() string {
 var gpuBroken atomic.Bool
 
 // videoSink decodes the video the server sends during motion and draws it
-// into the framebuffer. Used only by the receiver goroutine.
+// into the framebuffer. Its frames are decoded by the receiver goroutine or,
+// when they carry capture times, by the presenter (see smooth.go); mu is
+// held by whichever is using it.
 type videoSink struct {
+	mu        sync.Mutex
 	dec       *mf.Decoder
 	codec     byte
 	w, h      int
+	gone      bool   // the connection has closed: decode nothing more
 	failed    bool   // ignore video until the server starts a new stream
 	announced bool   // said which decoder is in use
 	notice    string // what the server said about its encoder
@@ -1217,7 +1228,7 @@ func (v *videoSink) fail(err error) {
 }
 
 func (v *videoSink) handle(p []byte) {
-	if len(p) < 8 {
+	if len(p) < 8 || v.gone {
 		return
 	}
 	flags, codec := p[0], p[1]
@@ -1346,7 +1357,18 @@ func receiver(l *link) {
 		case <-l.done:
 		}
 	}}
-	defer video.close()
+	defer func() {
+		video.mu.Lock()
+		video.gone = true
+		video.close()
+		video.mu.Unlock()
+	}()
+	// Video frames that say when they were captured are shown by the
+	// presenter, each at its time.
+	show := newPresenter(l, &video)
+	defer show.Close()
+	stamp, stamped := uint32(0), false // the capture time that came ahead of the next video frame
+	timedFrames := 0                   // how many frames since the last end-of-frame went to the presenter
 	peer := l.peer
 	if peer != nil {
 		defer peer.Close()
@@ -1368,8 +1390,14 @@ func receiver(l *link) {
 				return
 			}
 			wg.Wait()
+			show.Flush()
 			l.fbMu.Lock()
-			l.fb, l.fbW, l.fbH = make([]byte, w*h*4), w, h
+			// A picture of this size already here (carried over from the
+			// connection this one replaced) stays up until the new one
+			// is drawn over it.
+			if l.fb == nil || l.fbW != w || l.fbH != h {
+				l.fb, l.fbW, l.fbH = make([]byte, w*h*4), w, h
+			}
 			l.fbMu.Unlock()
 			pPostMessage.Call(hMain, wmRemoteSize, l.id, 0)
 		case proto.MsgRect:
@@ -1380,6 +1408,7 @@ func receiver(l *link) {
 				X: int(binary.LittleEndian.Uint16(p[0:])), Y: int(binary.LittleEndian.Uint16(p[2:])),
 				W: int(binary.LittleEndian.Uint16(p[4:])), H: int(binary.LittleEndian.Uint16(p[6:])),
 			}
+			show.Flush() // video still waiting its turn goes under this, not over it
 			wg.Add(1)
 			jobs <- job{p[8], p[9:], r}
 		case proto.MsgPong:
@@ -1395,6 +1424,11 @@ func receiver(l *link) {
 			if len(p) >= 6 {
 				l.linkKbit.Store(int64(binary.LittleEndian.Uint32(p)))
 				l.linkMs.Store(int32(binary.LittleEndian.Uint16(p[4:])))
+			}
+		case proto.MsgDirectOffer:
+			select {
+			case l.directOffer <- p:
+			default:
 			}
 		case proto.MsgWakeInfo:
 			if len(p) <= 6*wake.MaxAddresses {
@@ -1435,6 +1469,7 @@ func receiver(l *link) {
 			if len(p) < 2 || len(p) > 600 {
 				continue
 			}
+			video.mu.Lock()
 			switch p[0] {
 			case proto.NoticeVideo:
 				video.notice = string(p[1:])
@@ -1453,15 +1488,34 @@ func receiver(l *link) {
 				video.capture = string(p[1:])
 				l.postStatus(video.report())
 			}
+			video.mu.Unlock()
+		case proto.MsgStamp:
+			if len(p) >= 4 {
+				stamp, stamped = binary.LittleEndian.Uint32(p), true
+			}
 		case proto.MsgVideo:
 			wg.Wait() // anything drawn before this frame must land first
+			if stamped {
+				stamped = false
+				show.Add(stamp, p)
+				timedFrames++
+				continue
+			}
+			show.Flush()
+			video.mu.Lock()
 			video.handle(p)
+			video.mu.Unlock()
 		case proto.MsgFrameEnd:
 			wg.Wait()
-			if cur.Load() == l { // only the connection in front is on show
+			// A frame the presenter has is counted and put on the screen
+			// by it, at its time. It is acknowledged now all the same:
+			// the server needs to know what has arrived, not what has
+			// been looked at.
+			if timedFrames == 0 && cur.Load() == l { // only the connection in front is on show
 				framesShown.Add(1)
 				pPostMessage.Call(hView, wmRepaint, 0, 0)
 			}
+			timedFrames = 0
 			select { // must not be dropped: the server waits for it
 			case l.out <- [2][]byte{{proto.MsgAck}, nil}:
 			case <-l.done:
@@ -1483,6 +1537,11 @@ func receiver(l *link) {
 		case proto.MsgAudio:
 			if audioOn.Load() && cur.Load() == l { // one PC's sound at a time
 				audio.play(p)
+				// How long this sound will wait to be heard: video is
+				// held back as long, to keep the two together.
+				ms := int32(audio.waiting())
+				soundDelay.Store(soundDelay.Load() + (ms-soundDelay.Load())/8)
+				soundHeardAt.Store(time.Now().UnixNano())
 			}
 		default:
 			if peer != nil && proto.IsClipMsg(t) {
@@ -1534,6 +1593,9 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 		if tb := tabOfLink(wParam); tb != nil {
 			wakeInfoArrived(tb)
 		}
+		return 0
+	case wmDirect:
+		directReady()
 		return 0
 	case wmHome:
 		if homeShown() {
@@ -2160,6 +2222,7 @@ const (
 // buffers. If the ring is full the network is ahead of playback and the
 // packet is dropped, which keeps the delay bounded.
 type player struct {
+	rate   uint32
 	handle uintptr
 	hdrs   []waveHdr
 	data   []byte
@@ -2182,7 +2245,7 @@ func (p *player) open(rate uint32) {
 	if r, _, _ := pWaveOutOpen.Call(uintptr(unsafe.Pointer(&h)), 0xFFFFFFFF, uintptr(unsafe.Pointer(&wf)), 0, 0, 0); r != 0 {
 		return
 	}
-	p.handle = h
+	p.handle, p.rate = h, rate
 	p.hdrs = make([]waveHdr, audioBufs)
 	p.data = make([]byte, audioBufs*audioBufSize)
 	p.queued = make([]bool, audioBufs)
@@ -2207,6 +2270,20 @@ func (p *player) free() (idx, busy int) {
 		}
 	}
 	return idx, busy
+}
+
+// waiting is how much sound is queued and not yet played, in milliseconds.
+func (p *player) waiting() int {
+	if p.handle == 0 || p.rate == 0 {
+		return 0
+	}
+	bytes := 0
+	for i := range p.hdrs {
+		if p.queued[i] && atomic.LoadUint32(&p.hdrs[i].flags)&1 == 0 { // not WHDR_DONE
+			bytes += int(p.hdrs[i].bufferLength)
+		}
+	}
+	return bytes * 1000 / (int(p.rate) * 4)
 }
 
 func (p *player) write(i int, pcm []byte) {
