@@ -14,6 +14,7 @@ package main
 // as on the Windows server.
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"log"
@@ -25,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"deskbridge/internal/direct"
 	"deskbridge/internal/guard"
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
@@ -50,6 +52,9 @@ type session struct {
 	link    pace.Meter
 	done    atomic.Bool
 	heard   atomic.Int64
+	again   func(net.Conn) // serves another connection from the same client (see directFor)
+	direct  atomic.Bool    // a direct connection is being arranged
+	tries   atomic.Int32   // how many have been asked for
 	pinged  atomic.Bool
 
 	audio   chan []byte
@@ -102,6 +107,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	s.fps.Store(30)
 	s.quality.Store(75)
 	s.heard.Store(time.Now().UnixNano())
+	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 
 	sessMu.Lock()
 	if len(sessions) >= maxClients {
@@ -134,6 +140,45 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	go s.videoLoop()
 	go s.audioLoop()
 	s.inputLoop()
+}
+
+// directFor arranges a direct connection for a client that came through
+// the relay (see internal/direct): it opens a door for the client, says
+// where, and waits a short while for it to come through. What comes
+// through is served as any connection is, password check and all.
+func (s *session) directFor(p []byte) {
+	if !s.direct.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.direct.Store(false)
+	client := direct.DecodeAddrs(p)
+	if len(client) == 0 || s.tries.Add(1) > 4 {
+		s.c.Send(proto.MsgDirectOffer, true, nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	find, done := context.WithTimeout(ctx, 4*time.Second)
+	h, err := direct.NewHost(find)
+	done()
+	if err != nil {
+		log.Printf("%s: no direct connection: %v", s.remote, err)
+		s.c.Send(proto.MsgDirectOffer, true, nil)
+		return
+	}
+	h.Punch(ctx, client)
+	if s.c.Send(proto.MsgDirectOffer, true, h.Offer.Encode()) != nil {
+		h.Close()
+		return
+	}
+	conn, err := h.Accept(ctx)
+	if err != nil {
+		log.Printf("%s: the client did not get through directly (%v); staying on the relay", s.remote, err)
+		return
+	}
+	log.Printf("%s: connected directly from %s", s.remote, conn.RemoteAddr())
+	cancel()
+	s.again(conn) // until that connection ends
 }
 
 // serveMaintenance answers a client that only wants to know the version,
@@ -269,6 +314,8 @@ func (s *session) inputLoop() {
 			default:
 				s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "That shortcut belongs to Windows; a Steam Deck has no equivalent. Restart and Shut down work."))
 			}
+		case proto.MsgDirect:
+			go s.directFor(p)
 		case proto.MsgWake:
 			// A PC on this network is asleep and the client cannot reach
 			// it to wake it; this one can.

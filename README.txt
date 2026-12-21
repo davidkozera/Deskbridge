@@ -50,8 +50,9 @@ INTERNET
   between them. It is the same encrypted, password-checked connection
   either way; the relay cannot see inside it.
 
-  In this version the whole session travels through the relay. A later
-  one will let the two PCs talk directly after being introduced.
+  The relay is how the two PCs meet. From 1.14.0 they then try to talk
+  directly, which is quicker (see "THE DIRECT CONNECTION" below); where
+  that is not possible the session goes on through the relay.
 
   1. Set up the relay, once. It is a small container that runs on
      Azure Container Apps.
@@ -106,9 +107,36 @@ INTERNET
   first. If that has not answered within a second and a half, the relay
   is tried as well, and whichever answers is used (the PC's own address
   if both do). The connection card (click the signal bars at the end
-  of the strip of tabs) says which: "Local network" or
-  "Internet (relay)". Checking and
+  of the strip of tabs) says which: "Local network",
+  "Internet (relay)" or "Internet (direct)". Checking and
   updating saved servers works through the relay in the same way.
+
+  THE DIRECT CONNECTION
+  A few seconds after a connection through the relay is up, the client
+  and the server (both 1.14.0 or newer) try to make a path straight to
+  each other across the internet, without anything being set up on
+  either router:
+
+  - Each asks a public address-lookup ("STUN") server what its address
+    is as seen from the internet. The ones used are Cloudflare's
+    (stun.cloudflare.com) and, if that does not answer, Google's
+    (stun.l.google.com). Such a server learns the PC's public internet
+    address and nothing else: not what it is for, nor the other PC.
+  - They tell each other their addresses through the relayed
+    connection, and each sends to the other, which makes most home
+    routers let the other's packets in.
+  - If that works, a second connection is made over the direct path,
+    with the password checked exactly as always, and the tab changes
+    over to it with the picture staying up. The relayed connection is
+    then closed. The connection card says "Internet (direct)".
+  - If it does not work, nothing changes and nothing is said: the
+    connection stays on the relay. Some networks do not allow it,
+    mobile and office ones above all.
+
+  The direct path is usually much the faster of the two: nothing in
+  between has to pass every packet on, and it runs over UDP (as "QUIC",
+  the same as modern web browsers use), which recovers from a lost
+  packet sooner than the relay's path does.
 
   Speed: away from home, the limit is usually the upload speed of the
   remote PC's internet connection, which is far below a local network.

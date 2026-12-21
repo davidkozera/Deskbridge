@@ -179,8 +179,11 @@ func paintQuality(hdc uintptr, w, h int) {
 	fillRect(hdc, m, sc(46), w-m, sc(46)+1, look.line)
 
 	route := "Local network"
-	if l.relayed {
+	switch {
+	case l.relayed:
 		route = "Internet (relay)"
+	case l.direct:
+		route = "Internet (direct)"
 	}
 	trip := "Measuring..."
 	if ms := l.linkMs.Load(); ms > 0 {

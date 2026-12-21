@@ -85,7 +85,10 @@ var workerMode bool
 
 type session struct {
 	c           *proto.Conn
-	began       time.Time // what video frames' capture times are counted from
+	began       time.Time      // what video frames' capture times are counted from
+	again       func(net.Conn) // serves another connection from the same client (see direct.go)
+	directBusy  atomic.Bool    // a direct connection is being arranged
+	directTries atomic.Int32   // how many have been asked for
 	pending     atomic.Int32
 	link        pace.Meter   // how much the connection carries, learned from acknowledgements
 	fps         atomic.Int32 // these three can be changed live by the client
@@ -309,6 +312,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		return
 	}
 	s := &session{c: proto.NewConn(tc), done: make(chan struct{}), remote: hostOf(remote), began: time.Now()}
+	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 	s.fps.Store(int32(*flagFPS))
 	s.quality.Store(int32(*flagQuality))
 	s.audioOn.Store(true)
@@ -602,6 +606,8 @@ func inputLoop(s *session, peer clipPeer) {
 			takeControl(s)
 		case proto.MsgWake:
 			wakeFor(s, p)
+		case proto.MsgDirect:
+			go directFor(s, p)
 		case proto.MsgRelaySet:
 			// From a client that has given this PC's password, so it may
 			// decide how this PC can be reached.

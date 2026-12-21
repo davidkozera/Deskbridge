@@ -244,15 +244,17 @@ type link struct {
 	once  sync.Once
 	heard atomic.Int64 // when anything last arrived from the server
 
-	relayed   bool                   // it goes through the relay rather than straight to the server
-	relayInfo atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
-	relayTold bool                   // UI thread: this client has told it which relay to use
-	wakeInfo  atomic.Pointer[[]byte] // the hardware addresses the server says wake it (see wake.go)
-	canWake   atomic.Bool            // it can send wake-ups for other PCs
-	steamos   atomic.Bool            // the server is a Steam Deck
-	linkKbit  atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
-	linkMs    atomic.Int32           // and its round trip, 0 until measured
-	pong      atomic.Bool            // the server answers pings, so silence means the link is dead
+	relayed     bool                   // it goes through the relay rather than straight to the server
+	direct      bool                   // it is a direct connection that took over from a relayed one (see direct.go)
+	directOffer chan []byte            // the server's answer when asked for a direct connection
+	relayInfo   atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
+	relayTold   bool                   // UI thread: this client has told it which relay to use
+	wakeInfo    atomic.Pointer[[]byte] // the hardware addresses the server says wake it (see wake.go)
+	canWake     atomic.Bool            // it can send wake-ups for other PCs
+	steamos     atomic.Bool            // the server is a Steam Deck
+	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
+	linkMs      atomic.Int32           // and its round trip, 0 until measured
+	pong        atomic.Bool            // the server answers pings, so silence means the link is dead
 
 	// The remote screen. Decoders writing disjoint areas share the read
 	// lock; the painter and resizes take the write lock.
@@ -281,7 +283,7 @@ type link struct {
 
 func newLink(id uintptr, c *proto.Conn, name string) *link {
 	l := &link{id: id, c: c, name: name, out: make(chan [2][]byte, 2048), bulk: make(chan [2][]byte, 2),
-		done: make(chan struct{}), updateResult: make(chan []byte, 1)}
+		done: make(chan struct{}), updateResult: make(chan []byte, 1), directOffer: make(chan []byte, 1)}
 	l.heard.Store(time.Now().UnixNano())
 	l.cursor.Store(arrow)
 	l.inControl.Store(true)
@@ -1390,7 +1392,12 @@ func receiver(l *link) {
 			wg.Wait()
 			show.Flush()
 			l.fbMu.Lock()
-			l.fb, l.fbW, l.fbH = make([]byte, w*h*4), w, h
+			// A picture of this size already here (carried over from the
+			// connection this one replaced) stays up until the new one
+			// is drawn over it.
+			if l.fb == nil || l.fbW != w || l.fbH != h {
+				l.fb, l.fbW, l.fbH = make([]byte, w*h*4), w, h
+			}
 			l.fbMu.Unlock()
 			pPostMessage.Call(hMain, wmRemoteSize, l.id, 0)
 		case proto.MsgRect:
@@ -1417,6 +1424,11 @@ func receiver(l *link) {
 			if len(p) >= 6 {
 				l.linkKbit.Store(int64(binary.LittleEndian.Uint32(p)))
 				l.linkMs.Store(int32(binary.LittleEndian.Uint16(p[4:])))
+			}
+		case proto.MsgDirectOffer:
+			select {
+			case l.directOffer <- p:
+			default:
 			}
 		case proto.MsgWakeInfo:
 			if len(p) <= 6*wake.MaxAddresses {
@@ -1581,6 +1593,9 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 		if tb := tabOfLink(wParam); tb != nil {
 			wakeInfoArrived(tb)
 		}
+		return 0
+	case wmDirect:
+		directReady()
 		return 0
 	case wmHome:
 		if homeShown() {
