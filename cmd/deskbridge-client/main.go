@@ -6,6 +6,7 @@
 package main
 
 import (
+	"deskbridge/internal/wic"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -286,7 +287,13 @@ type link struct {
 
 	peer *winclip.Peer // this connection's side of clipboard sharing; nil if unavailable
 
-	features    atomic.Uint32                // what the server says it can do (the proto.Feat values)
+	features atomic.Uint32 // what the server says it can do (the proto.Feat values)
+
+	// The part of the picture that has changed since it was last painted
+	// (see changed.go).
+	dirtyMu     sync.Mutex
+	dirty       proto.Rect
+	dirtyAll    bool
 	frameMicros atomic.Int64                 // how long a video frame takes to decode and draw here, smoothed, in microseconds
 	keepUpSent  int32                        // UI thread: the limit on frames a second last sent to the server (see keepUpTick)
 	road        *direct.Stats                // on a direct connection, how its packets are faring
@@ -456,6 +463,11 @@ func enableVisualStyles() {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == wic.SelfTestArg {
+		// Try Windows' JPEG codec out and say how it went (see fastjpeg.go).
+		os.Exit(wic.SelfTest())
+	}
+	go tryFastJPEG()
 	// Collect garbage sooner than Go's habit: the pictures held are large
 	// and long-lived, and waiting for as much again to pile up before
 	// tidying only makes the program look bigger than it is.
@@ -897,7 +909,7 @@ func setStatus(s string) { setText(hStatus, s) }
 // connection that is not in front is asked for much less: a couple of
 // frames a second to keep its picture current, no sound and no video.
 func settingsPayload(o options, front bool) []byte {
-	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache | proto.CanResume}
+	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache | proto.CanResume | proto.CanPreview | proto.CanZstd}
 	if gpuEncode.Load() {
 		b[8] = 1 // experimental: keep video on the server's graphics card
 	}
@@ -1370,6 +1382,7 @@ func (v *videoSink) handle(p []byte) {
 			proto.NV12RectsToBGRAAt(l.fb, l.fbW, y, uv, stride, w, h, v.x, v.y, areas)
 		}
 		l.fbMu.RUnlock()
+		l.touch(proto.Rect{X: v.x, Y: v.y, W: w, H: h})
 	})
 	if err != nil {
 		if v.dec.AskedGPU() && v.restart != nil {
@@ -1457,6 +1470,7 @@ func receiver(l *link) {
 		enc  byte
 		data []byte
 		r    proto.Rect
+		done []byte // the message the data came in, if nothing else will look at it: handed back once drawn (see proto.Release)
 	}
 	jobs := make(chan job, 256)
 	var wg sync.WaitGroup
@@ -1468,6 +1482,7 @@ func receiver(l *link) {
 					proto.DecodeRect(j.enc, j.data, j.r, l.fb, l.fbW, l.fbH)
 				}
 				l.fbMu.RUnlock()
+				proto.Release(j.done)
 				wg.Done()
 			}
 		}()
@@ -1507,14 +1522,15 @@ func receiver(l *link) {
 	// draw queues one area of ordinary screen update. Video still waiting
 	// its turn goes under it, not over it, if the two overlap; where they
 	// do not, the video keeps its timing.
-	draw := func(r proto.Rect, enc byte, data []byte) {
+	draw := func(r proto.Rect, enc byte, data, done []byte) {
 		if videoPart.W == 0 || motion.Touches(r, videoPart) {
 			show.Flush()
 			tilesSince = true
 		}
+		l.touch(r)
 		areasTotal.Add(1)
 		wg.Add(1)
-		jobs <- job{enc, data, r}
+		jobs <- job{enc, data, r, done}
 	}
 	peer := l.peer
 	if peer != nil {
@@ -1546,13 +1562,14 @@ func receiver(l *link) {
 				l.fb, l.fbW, l.fbH = make([]byte, w*h*4), w, h
 			}
 			l.fbMu.Unlock()
+			l.touchAll()
 			pPostMessage.Call(hMain, wmRemoteSize, l.id, 0)
 		case proto.MsgRect:
 			if len(p) < 9 {
 				return
 			}
 			r, enc, data, _ := tilecache.ParseRect(p)
-			draw(r, enc, data)
+			draw(r, enc, data, p) // drawn once and never again: its memory can be used for a later message
 		case proto.MsgRectStore:
 			// An area to draw and to keep, for the server to refer to
 			// when the same pixels are wanted again.
@@ -1560,7 +1577,7 @@ func receiver(l *link) {
 			if !ok {
 				return
 			}
-			draw(r, enc, data)
+			draw(r, enc, data, nil) // kept, so not handed back
 		case proto.MsgRectUse:
 			// An area this PC was sent before and kept.
 			r, enc, data, ok := kept.Use(p)
@@ -1576,7 +1593,7 @@ func receiver(l *link) {
 				continue
 			}
 			reusedTotal.Add(1)
-			draw(r, enc, data)
+			draw(r, enc, data, nil)
 		case proto.MsgCacheDrop:
 			kept.Drop(p)
 		case proto.MsgMove:
@@ -1594,7 +1611,31 @@ func receiver(l *link) {
 				proto.ApplyMove(l.fb, l.fbW, l.fbH, m)
 			}
 			l.fbMu.Unlock()
+			l.touch(m.To())
 			movesTotal.Add(1)
+		case proto.MsgPreview:
+			// A small, soft picture of the whole screen, ahead of the
+			// exact one on a connection that may be slow: stretched over
+			// everything, so that all of it is there to look at while
+			// the exact picture arrives (see proto's preview.go).
+			wg.Wait()
+			show.Flush()
+			l.fbMu.Lock()
+			var err error
+			if l.fb != nil {
+				err = proto.DecodePreview(p, l.fb, l.fbW, l.fbH)
+			}
+			l.fbMu.Unlock()
+			if err != nil {
+				recorder.Note("tab %q: a preview could not be shown: %v", l.name, err)
+			} else {
+				recorder.Note("tab %q: a preview (%d KB) shown ahead of the whole picture", l.name, len(p)>>10)
+				l.touchAll()
+				if cur.Load() == l {
+					pPostMessage.Call(hView, wmRepaint, 0, 0)
+				}
+			}
+			proto.Release(p)
 		case proto.MsgFeatures:
 			if len(p) >= 1 {
 				l.features.Store(uint32(p[0]))
@@ -1670,6 +1711,7 @@ func receiver(l *link) {
 		case proto.MsgPointer:
 			if len(p) >= 5 {
 				l.pointer.Store(uint64(binary.LittleEndian.Uint16(p)) | uint64(binary.LittleEndian.Uint16(p[2:]))<<16 | uint64(p[4]&1)<<32)
+				l.touchAll() // the pointer drawn over the picture has moved
 				if cur.Load() == l && !l.inControl.Load() {
 					pPostMessage.Call(hView, wmRepaint, 0, 0)
 				}
@@ -1748,6 +1790,7 @@ func receiver(l *link) {
 			video.mu.Lock()
 			video.handle(p)
 			video.mu.Unlock()
+			proto.Release(p)
 		case proto.MsgFrameEnd:
 			wg.Wait()
 			l.frames.Add(1)
@@ -1826,13 +1869,14 @@ func receiver(l *link) {
 			}
 		case proto.MsgAudio:
 			if audioOn.Load() && cur.Load() == l { // one PC's sound at a time
-				audio.play(p)
+				audio.play(p) // (which copies it)
 				// How long this sound will wait to be heard: video is
 				// held back as long, to keep the two together.
 				ms := int32(audio.waiting())
 				soundDelay.Store(soundDelay.Load() + (ms-soundDelay.Load())/8)
 				soundHeardAt.Store(time.Now().UnixNano())
 			}
+			proto.Release(p)
 		default:
 			if peer != nil && proto.IsClipMsg(t) {
 				peer.Remote(t, p)
@@ -2298,7 +2342,7 @@ func viewProc(h, message, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmRepaint:
-		pInvalidateRect.Call(h, 0, 0)
+		repaintChanged(h) // only the part of the picture that changed (see changed.go)
 		return 0
 	}
 	r, _, _ := pDefWindowProc.Call(h, message, wParam, lParam)
@@ -2306,6 +2350,8 @@ func viewProc(h, message, wParam, lParam uintptr) uintptr {
 }
 
 func paint(h uintptr) {
+	began := time.Now()
+	defer func() { paintNanos.Add(int64(time.Since(began))) }()
 	var ps paintStruct
 	hdc, _, _ := pBeginPaint.Call(h, uintptr(unsafe.Pointer(&ps)))
 	defer pEndPaint.Call(h, uintptr(unsafe.Pointer(&ps)))

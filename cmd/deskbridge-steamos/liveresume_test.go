@@ -30,6 +30,9 @@ type standIn struct {
 	areas     int
 	resumed   int // -1 until the server answers a request to resume, then its answer
 	lastFrame time.Time
+	previews  int // previews shown
+	previewAt int // how many areas had been drawn when the first came (-1: none has)
+	previewKB int
 	in        chan liveMsg // what arrives, read by a goroutine of its own
 }
 
@@ -131,6 +134,17 @@ func (s *standIn) pump(limit time.Duration, stopAfter int, done func() bool) {
 			s.hasToken = len(p) == 16
 		case proto.MsgResumed:
 			s.resumed = int(p[0])
+		case proto.MsgPreview:
+			if s.fb == nil {
+				s.t.Fatal("a preview before the picture's size")
+			}
+			if err := proto.DecodePreview(p, s.fb, s.w, s.h); err != nil {
+				s.t.Fatal("the preview could not be shown:", err)
+			}
+			if s.previews == 0 {
+				s.previewAt, s.previewKB = s.areas, len(p)>>10
+			}
+			s.previews++
 		}
 	}
 }
@@ -162,7 +176,7 @@ func TestLiveResume(t *testing.T) {
 	if os.Getenv("DESKBRIDGE_TEST_ADDR") == "" || os.Getenv("DESKBRIDGE_TEST_NEW") == "" {
 		t.Skip("no server showing the right things to test against")
 	}
-	settings := []byte{30, 80, 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache | proto.CanResume}
+	settings := []byte{30, 80, 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache | proto.CanResume | proto.CanZstd}
 	never := func() bool { return false }
 
 	a := dialStandIn(t)

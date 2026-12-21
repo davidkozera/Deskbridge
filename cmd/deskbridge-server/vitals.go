@@ -248,3 +248,13 @@ func batteryLimit(s *session) int32 {
 	}
 	return limit
 }
+
+// acted notes that the person at the client has just done something, and
+// has the screen looked at straight away.
+func (s *session) acted() {
+	s.inputAt.Store(time.Now().UnixNano())
+	select {
+	case s.nudge <- struct{}{}:
+	default:
+	}
+}

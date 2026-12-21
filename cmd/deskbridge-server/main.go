@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/tls"
+	"deskbridge/internal/wic"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -113,6 +114,9 @@ type session struct {
 	refresh     atomic.Bool                // the client asked for the whole picture again
 	beat        recorder.Stall             // the screen loop says it is alive (see vitals.go)
 	tag         string                     // what this connection is called in the record: c1, c2...
+	far         bool                       // it comes from across the internet (through the relay, or directly): the link may be slow
+	inputAt     atomic.Int64               // when the person at the client last typed, clicked or turned the wheel (UnixNano)
+	nudge       chan struct{}              // wakes the screen loop when they do (see pace.Rest)
 	toldPower   atomic.Int32               // the battery limit the client was last told of (see vitals.go)
 	road        *direct.Stats              // on a direct connection, how its packets are faring
 	token       resume.Token               // what the client comes back with if the connection drops (see internal/resume)
@@ -181,6 +185,9 @@ func main() {
 		case "service":
 			runService()
 			return
+		case wic.SelfTestArg:
+			// Try Windows' JPEG codec out and say how it went (see fastjpeg.go).
+			os.Exit(wic.SelfTest())
 		case "cliphelper":
 			runClipHelper(os.Args[2:])
 			return
@@ -194,6 +201,7 @@ func main() {
 	// Collect garbage sooner than Go's habit, so that less memory is held
 	// between one tidying and the next.
 	debug.SetGCPercent(50)
+	go tryFastJPEG()
 	runtime.LockOSThread()
 	pSetDpiCtx.Call(^uintptr(3)) // per-monitor v2: capture and inject in real pixels
 
@@ -338,11 +346,16 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	}
 	s := &session{c: proto.NewConn(tc), done: make(chan struct{}), remote: hostOf(remote), began: time.Now()}
 	s.tag = fmt.Sprintf("c%d", sessionCount.Add(1))
+	s.nudge = make(chan struct{}, 1)
 	s.token = resume.NewToken()
 	// A direct connection across the internet can carry lanes (see
 	// proto's lanes.go): take up the ones the client opened, before
 	// anything else is sent.
+	if _, relayed := nc.(farConn); relayed {
+		s.far = true
+	}
 	if direct.HasLanes(nc) {
+		s.far = true
 		ids := direct.TakeLanes(s.c, nc)
 		if st, ok := nc.(interface{ Stats() *direct.Stats }); ok {
 			s.road = st.Stats()
@@ -714,6 +727,12 @@ func inputLoop(s *session, peer clipPeer) {
 			// only looking must not pull it away from the one working.
 			if inControl(s) {
 				sendMouse(s, lastX, lastY, 0, 0)
+				s.heldMu.Lock()
+				dragging := s.heldButtons != 0
+				s.heldMu.Unlock()
+				if dragging {
+					s.acted() // the screen is following the pointer
+				}
 			}
 		case proto.MsgMouseBtn:
 			if len(p) < 6 || p[0] > 4 {
@@ -728,6 +747,7 @@ func inputLoop(s *session, peer clipPeer) {
 			if !inControl(s) {
 				continue // the release of a press made before control moved on
 			}
+			s.acted()
 			s.buttonChange(p[0], down == 1, lastX, lastY)
 			sendMouse(s, lastX, lastY, buttonFlags[p[0]][down], buttonData(p[0]))
 		case proto.MsgWheel:
@@ -735,6 +755,7 @@ func inputLoop(s *session, peer clipPeer) {
 				continue
 			}
 			takeControl(s) // so does scrolling
+			s.acted()
 			delta := int32(int16(binary.LittleEndian.Uint16(p)))
 			flags := uint32(0x0800)
 			if p[2] != 0 {
@@ -751,6 +772,7 @@ func inputLoop(s *session, peer clipPeer) {
 			} else if !inControl(s) {
 				continue
 			}
+			s.acted()
 			in := keybdInput{typ: 1}
 			vk, scan := binary.LittleEndian.Uint16(p), binary.LittleEndian.Uint16(p[2:])
 			if scan != 0 {
@@ -844,8 +866,11 @@ func videoLoop(s *session) {
 	signs := vitals{at: time.Now(), mode: "tiles"} // for the record (see vitals.go)
 	slept := false                                 // the client has been told this connection is asleep
 	var blockedSince time.Time                     // since when frames have been waiting for an acknowledgement
-	frames := uint32(0)                            // how many frames the client has been sent
-	var stamps resume.Stamps                       // which of them last changed each tile (see internal/resume)
+	rest := time.NewTimer(time.Hour)               // the wait between one look at the screen and the next
+	rest.Stop()
+	defer rest.Stop()
+	frames := uint32(0)      // how many frames the client has been sent
+	var stamps resume.Stamps // which of them last changed each tile (see internal/resume)
 	// If the connection drops, what the client was showing is kept a
 	// while: a client that comes back is then sent only what it missed.
 	showing.Store(s.token, true)
@@ -1191,7 +1216,30 @@ func videoLoop(s *session) {
 				}
 				rects = rects[:n]
 			}
+			if prev == nil {
+				// A whole picture is about to cross. On a connection that
+				// is slow, or may be, a small soft one goes first so that
+				// the client has all of it to look at meanwhile (see
+				// proto's preview.go).
+				if s.can.Load()&proto.CanPreview != 0 && (budget > 0 || s.far) {
+					scale := 4
+					if budget > 0 && budget < 40<<10 {
+						scale = 8
+					}
+					small := proto.EncodePreview(c.pix, c.w, c.h, scale, 60)
+					if firstWrite.IsZero() {
+						firstWrite = time.Now()
+					}
+					if s.c.Send(proto.MsgPreview, true, small) != nil {
+						return
+					}
+					s.note("a preview first: %d KB at 1/%d size, ahead of the whole picture", len(small)>>10, scale)
+				}
+			}
 			tileQuality := s.link.Quality(quality)
+			if s.can.Load()&proto.CanZstd != 0 {
+				tileQuality |= proto.WithZstd // text and flat areas the quicker, smaller way
+			}
 			// Encoded several at a time; what the client already holds is
 			// not encoded at all.
 			encoding := time.Now()
@@ -1276,7 +1324,12 @@ func videoLoop(s *session) {
 			}
 			signs.line(s, now, c.w, c.h, extra)
 		}
-		pause := interval - time.Since(start)
+		// The beat as asked, quickened for a moment after the person at
+		// the client does something (see pace.Rest).
+		pause := pace.Rest(interval, time.Since(start), time.Since(time.Unix(0, s.inputAt.Load())))
+		if how == useVideo {
+			pause = interval - time.Since(start) // video keeps its own time
+		}
 		if how == useVideo && c.fast && !same {
 			// Video keeps time with what is playing on the screen. Fast
 			// capture hands over each picture as Windows presents it, so
@@ -1288,7 +1341,21 @@ func videoLoop(s *session) {
 			pause = interval*85/100 - time.Since(captured)
 		}
 		if pause > 0 {
-			time.Sleep(pause)
+			rest.Reset(pause)
+			select {
+			case <-rest.C:
+			case <-s.nudge:
+				// They did something: look now, not at the end of the
+				// beat. (Fast capture then waits for the screen to be
+				// redrawn; the standard way has to give it a moment.)
+				rest.Stop()
+				if d := pace.Quickest - time.Since(start); d > 0 {
+					time.Sleep(d)
+				}
+				if !c.fast {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 		}
 	}
 }

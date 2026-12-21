@@ -222,3 +222,34 @@ func (m *Meter) Info() (rate float64, roundTrip time.Duration) {
 	defer m.mu.Unlock()
 	return m.rate, m.base()
 }
+
+// Input is answered at once.
+//
+// The screen is looked at on a beat: so many times a second, as the
+// client asked. A key pressed just after one look waits for the next
+// before its effect is even seen, which at thirty looks a second is up to
+// a thirtieth of a second added to every keystroke. So for a moment after
+// the person does something (types, clicks, turns the wheel) the beat
+// quickens: the next look comes as soon as it usefully can, and a few
+// more follow close behind to catch the screen's reply. Then the beat
+// goes back to what was asked. Nothing more is sent than changes on the
+// screen, so this costs little; it only shortens the wait.
+
+const (
+	// Eager is how long after the person's last action the beat stays quick.
+	Eager = 250 * time.Millisecond
+	// Quickest is the shortest time between two looks at the screen,
+	// whatever the hurry.
+	Quickest = 8 * time.Millisecond
+)
+
+// Rest is how long to wait before the next look at the screen: interval
+// is the beat asked for, spent how much of it has gone by since the last
+// look began, and sinceInput how long ago the person last did something.
+// It is never negative.
+func Rest(interval, spent, sinceInput time.Duration) time.Duration {
+	if sinceInput >= 0 && sinceInput < Eager {
+		interval = min(interval, max(interval/4, Quickest))
+	}
+	return max(interval-spent, 0)
+}

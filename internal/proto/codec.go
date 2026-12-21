@@ -9,6 +9,9 @@ import (
 	"image/jpeg"
 	"io"
 	"sync"
+	"sync/atomic"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Frames are 32-bit BGRA, top-down, stride = width*4 (a Windows DIB section).
@@ -18,7 +21,34 @@ type Rect struct{ X, Y, W, H int }
 const (
 	EncJPEG  = 0
 	EncFlate = 1 // deflated BGR, lossless; used for text and flat UI
+	EncZstd  = 2 // the same pixels compressed with Zstandard: smaller and about twice as quick both ways
 )
+
+// WithZstd, added to the quality given to EncodeRect, has text and flat
+// areas compressed with Zstandard instead of deflate, for a client that
+// says it can read that (CanZstd).
+const WithZstd = 256
+
+// CanZstd is the bit a client sets (with the Can values in proto.go) to
+// say it can draw areas sent as EncZstd.
+const CanZstd = 128
+
+// One compressor and one decompressor serve everyone: both are made to be
+// used from many goroutines at once. Areas are small, so they are told to
+// keep little memory.
+var (
+	zstdOnce sync.Once
+	zstdEnc  *zstd.Encoder
+	zstdDec  *zstd.Decoder
+)
+
+func zstdReady() {
+	zstdOnce.Do(func() {
+		zstdEnc, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(1<<20),
+			zstd.WithLowerEncoderMem(true), zstd.WithEncoderCRC(false))
+		zstdDec, _ = zstd.NewReader(nil, zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxMemory(64<<20), zstd.WithDecoderMaxWindow(8<<20))
+	})
+}
 
 // DirtyRects compares cur with prev in tile-sized blocks and returns the
 // changed areas, merging neighbouring tiles in the same band. prev == nil
@@ -125,6 +155,8 @@ var flateWriters = sync.Pool{New: func() any {
 
 // looksFlat reports whether the area is mostly runs of identical pixels,
 // which is what text and UI look like and photos and video do not.
+var flateReaders = sync.Pool{New: func() any { return flate.NewReader(bytes.NewReader(nil)) }}
+
 func looksFlat(fb []byte, fbW int, r Rect) bool {
 	same, total := 0, 0
 	for y := r.Y; y < r.Y+r.H; y += 2 {
@@ -140,10 +172,46 @@ func looksFlat(fb []byte, fbW int, r Rect) bool {
 	return total == 0 || same*10 >= total*6
 }
 
+// FastJPEG is another JPEG codec to use in place of Go's: pictures are
+// three bytes a pixel (blue, green, red). Either half may be missing.
+type FastJPEG struct {
+	Encode func(bgr []byte, w, h, quality int) ([]byte, error)
+	Decode func(data, bgr []byte, w, h int) error
+
+	failures atomic.Int32
+}
+
+var fastJPEG atomic.Pointer[FastJPEG]
+
+// FastJPEGFailures is how many times the other codec has failed and Go's
+// has done the work instead.
+var FastJPEGFailures atomic.Int64
+
+// SetFastJPEG has areas that are photographs encoded and decoded by f
+// from now on (nil: by Go's codec, as at the start). Whenever f fails Go's
+// codec does that area instead, and after a run of failures f is dropped.
+func SetFastJPEG(f *FastJPEG) { fastJPEG.Store(f) }
+
+// FastJPEGInUse reports which halves of another codec are in use.
+func FastJPEGInUse() (encode, decode bool) {
+	f := fastJPEG.Load()
+	return f != nil && f.Encode != nil, f != nil && f.Decode != nil
+}
+
+func fastFailed(f *FastJPEG) {
+	FastJPEGFailures.Add(1)
+	if f.failures.Add(1) >= 8 {
+		fastJPEG.CompareAndSwap(f, nil)
+	}
+}
+
 func EncodeRect(fb []byte, fbW int, r Rect, quality int) (byte, []byte) {
+	useZstd := quality&WithZstd != 0
+	quality &= 0xFF
 	var out bytes.Buffer
 	if looksFlat(fb, fbW, r) {
-		raw := make([]byte, r.W*r.H*3)
+		raw := Buffer(r.W * r.H * 3) // scratch, used again (see pool.go)
+		defer Release(raw)
 		i := 0
 		for y := r.Y; y < r.Y+r.H; y++ {
 			o := (y*fbW + r.X) * 4
@@ -153,6 +221,10 @@ func EncodeRect(fb []byte, fbW int, r Rect, quality int) (byte, []byte) {
 				o += 4
 			}
 		}
+		if useZstd {
+			zstdReady()
+			return EncZstd, zstdEnc.EncodeAll(raw, make([]byte, 0, len(raw)/8))
+		}
 		fw := flateWriters.Get().(*flate.Writer)
 		fw.Reset(&out)
 		fw.Write(raw)
@@ -160,7 +232,30 @@ func EncodeRect(fb []byte, fbW int, r Rect, quality int) (byte, []byte) {
 		flateWriters.Put(fw)
 		return EncFlate, out.Bytes()
 	}
-	img := image.NewRGBA(image.Rect(0, 0, r.W, r.H))
+	if fast := fastJPEG.Load(); fast != nil && fast.Encode != nil {
+		// The system's own codec, where it has been tried and found
+		// right and quicker (see SetFastJPEG). Anything it cannot do
+		// falls through to the codec below.
+		bgr := Buffer(r.W * r.H * 3)
+		i := 0
+		for y := r.Y; y < r.Y+r.H; y++ {
+			o := (y*fbW + r.X) * 4
+			for x := 0; x < r.W; x++ {
+				bgr[i], bgr[i+1], bgr[i+2] = fb[o], fb[o+1], fb[o+2]
+				i += 3
+				o += 4
+			}
+		}
+		data, err := fast.Encode(bgr, r.W, r.H, quality)
+		Release(bgr)
+		if err == nil && len(data) > 0 {
+			return EncJPEG, data
+		}
+		fastFailed(fast)
+	}
+	pix := Buffer(r.W * r.H * 4) // scratch, used again
+	defer Release(pix)
+	img := &image.RGBA{Pix: pix, Stride: r.W * 4, Rect: image.Rect(0, 0, r.W, r.H)}
 	i := 0
 	for y := r.Y; y < r.Y+r.H; y++ {
 		o := (y*fbW + r.X) * 4
@@ -176,28 +271,64 @@ func EncodeRect(fb []byte, fbW int, r Rect, quality int) (byte, []byte) {
 
 // DecodeRect writes the decoded area into fb. Callers may decode disjoint
 // rects concurrently.
+// drawBGR puts an area's pixels (three bytes each) into the picture.
+func drawBGR(raw []byte, r Rect, fb []byte, fbW int) error {
+	i := 0
+	for y := r.Y; y < r.Y+r.H; y++ {
+		o := (y*fbW + r.X) * 4
+		for x := 0; x < r.W; x++ {
+			fb[o], fb[o+1], fb[o+2], fb[o+3] = raw[i], raw[i+1], raw[i+2], 255
+			i += 3
+			o += 4
+		}
+	}
+	return nil
+}
+
 func DecodeRect(enc byte, data []byte, r Rect, fb []byte, fbW, fbH int) error {
 	if r.W <= 0 || r.H <= 0 || r.X < 0 || r.Y < 0 || r.X+r.W > fbW || r.Y+r.H > fbH {
 		return errors.New("rect out of bounds")
 	}
 	switch enc {
-	case EncFlate:
-		raw := make([]byte, r.W*r.H*3)
-		fr := flate.NewReader(bytes.NewReader(data))
-		if _, err := io.ReadFull(fr, raw); err != nil {
+	case EncFlate, EncZstd:
+		raw := Buffer(r.W * r.H * 3)
+		defer Release(raw)
+		if enc == EncZstd {
+			zstdReady()
+			got, err := zstdDec.DecodeAll(data, raw[:0])
+			if err != nil {
+				return err
+			}
+			if len(got) != len(raw) {
+				return errors.New("zstd area of the wrong size")
+			}
+			if &got[0] != &raw[0] {
+				copy(raw, got) // (it outgrew the room given and moved; it fits all the same)
+			}
+			return drawBGR(raw, r, fb, fbW)
+		}
+		// The reader carries a good deal of working memory of its own:
+		// that is used again too.
+		fr := flateReaders.Get().(io.ReadCloser)
+		fr.(flate.Resetter).Reset(bytes.NewReader(data), nil)
+		_, err := io.ReadFull(fr, raw)
+		flateReaders.Put(fr)
+		if err != nil {
 			return err
 		}
-		i := 0
-		for y := r.Y; y < r.Y+r.H; y++ {
-			o := (y*fbW + r.X) * 4
-			for x := 0; x < r.W; x++ {
-				fb[o], fb[o+1], fb[o+2], fb[o+3] = raw[i], raw[i+1], raw[i+2], 255
-				i += 3
-				o += 4
-			}
-		}
-		return nil
+		return drawBGR(raw, r, fb, fbW)
 	case EncJPEG:
+		if fast := fastJPEG.Load(); fast != nil && fast.Decode != nil {
+			bgr := Buffer(r.W * r.H * 3)
+			err := fast.Decode(data, bgr, r.W, r.H)
+			if err == nil {
+				drawBGR(bgr, r, fb, fbW)
+				Release(bgr)
+				return nil
+			}
+			Release(bgr)
+			fastFailed(fast) // and the codec below has its turn
+		}
 		img, err := jpeg.Decode(bytes.NewReader(data))
 		if err != nil {
 			return err

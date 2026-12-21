@@ -183,7 +183,9 @@ func (c *Conn) Send(t byte, flush bool, parts ...[]byte) error {
 	return nil
 }
 
-// Read returns the next message. One goroutine at a time.
+// Read returns the next message. One goroutine at a time. The payload is
+// the caller's; when nothing will look at it again it may be handed back
+// with Release, to be used for a later message.
 func (c *Conn) Read() (byte, []byte, error) {
 	if c.inbox == nil {
 		return c.readFrom(c.r)
@@ -200,8 +202,9 @@ func (c *Conn) readFrom(r io.Reader) (byte, []byte, error) {
 	if n > maxMsg {
 		return 0, nil, errors.New("message too large")
 	}
-	buf := make([]byte, n)
+	buf := Buffer(int(n)) // (see pool.go: whoever uses it last may Release it)
 	if _, err := io.ReadFull(r, buf); err != nil {
+		Release(buf)
 		return 0, nil, err
 	}
 	c.got.Add(int64(n) + 5)

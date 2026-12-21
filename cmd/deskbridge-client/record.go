@@ -50,6 +50,7 @@ var (
 
 	// UI thread only.
 	lastSigns  struct{ shown, video, areas, reused, moves, got int64 }
+	lastPaint  int64 // paintNanos at the last line
 	signsQuiet int
 	collecting bool
 )
@@ -95,9 +96,11 @@ func recordTick() {
 			front += fmt.Sprintf(" [direct path: %d packets sent, %d lost so far, round trip %d ms]", sent, lost, trip.Milliseconds())
 		}
 	}
-	recorder.Note("vitals %s: %d frames shown (%d video), %d areas (%d from kept), %d moves, %d KB received, %d video frames waiting; %d tabs connected, %d asleep; %s",
+	painted := paintNanos.Load()
+	recorder.Note("vitals %s: %d frames shown (%d video), %d areas (%d from kept), %d moves, %d KB received, %d video frames waiting; painting took %d ms; %d tabs connected, %d asleep; %s",
 		front, now.shown-was.shown, now.video-was.video, now.areas-was.areas, now.reused-was.reused, now.moves-was.moves,
-		(now.got-was.got)>>10, queuedNow.Load(), connected, sleeping, recorder.Memory())
+		(now.got-was.got)>>10, queuedNow.Load(), (painted-lastPaint)/1000000, connected, sleeping, recorder.Memory())
+	lastPaint = painted
 }
 
 // saveDiagnostics runs on the button: it asks every connected server for

@@ -235,6 +235,10 @@ STEAM DECK
     again, and a tab nobody is looking at goes to sleep (if no client
     is looking, the Deck stops reading its screen). It keeps the same
     record for "Save diagnostics" too.
+  - From 1.14.0-alpha.14 it also looks at the screen again straight
+    after a key or a click, shows the screen small and soft first over
+    the internet, and packs text with zstd (see "Quicker to answer,
+    and lighter" under "USING THE CLIENT").
   - In Desktop mode on Wayland, the desktop says which parts of the
     screen it redrew, and only those are fetched, so a still desktop
     costs the Deck very little. (Game mode and X11 do not say; there
@@ -429,6 +433,43 @@ USING THE CLIENT
     carries on. Restoring the window wakes it.
   - A Steam Deck's encoders step back for whatever else wants the
     processor, so the game being played comes first.
+
+  Quicker to answer, and lighter (1.14.0-alpha.14):
+  - What you do is shown sooner. The remote PC used to look at its
+    screen at fixed moments (every 33 ms at 30 frames a second), so a
+    key you pressed just after one look waited for the next. Now a key,
+    a click or a turn of the wheel makes it look again a few
+    milliseconds later, and for a quarter of a second afterwards it
+    looks four times as often. A screen nobody is touching is looked at
+    no more often than before.
+  - Over the internet, a new connection (or a tab waking, or a change
+    of screen size) first shows the whole screen small and soft, in one
+    piece of 40 KB or so, and then fills in sharp. You can see where
+    you are at once and start to work, where before the picture arrived
+    strip by strip. On the home network, where the sharp picture is
+    there in a blink anyway, this is not done.
+  - Text and windows are packed with zstd in place of deflate: on a
+    screen of text, about a third smaller, packed twice as fast and
+    unpacked half as fast again. Nothing is lost either way; it needs
+    both ends on this version, and is the older way otherwise.
+  - Photographs and the like are JPEG, as before, but on Windows the
+    work is given to Windows' own JPEG codec when that is the quicker.
+    This is tried, not assumed: each time the client or the server
+    starts, a separate copy of it tries Windows' codec against the
+    built-in one, on test pictures, both ways. Only if the pictures
+    come out right, and quicker, is it used; and if it ever fails later
+    the built-in one does that piece and, after a few failures, takes
+    over for good. "Save diagnostics" says what was found. A file
+    called nowic.txt beside the client or the server keeps it off.
+  - The client's window is redrawn only where the picture changed. A
+    blinking cursor on a 4K screen used to mean drawing all 8 million
+    pixels to the window; now it is the few thousand around the cursor.
+  - Both ends use the same memory over and over for messages and for
+    the working copies of each piece of screen, where they used to
+    take new memory for each and leave it to be tidied away. For a
+    strip of screen that is a few kilobytes of new memory in place of
+    half a megabyte, so there is less tidying, and fewer of the short
+    pauses tidying causes.
 
   Tabs you are not looking at. A connection behind another tab used to
   be kept ticking over at a couple of frames a second, with its whole
