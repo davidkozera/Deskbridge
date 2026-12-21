@@ -97,6 +97,7 @@ func moreMenu() {
 	pAppendMenu.Call(menu, 0, importID, uintptr(unsafe.Pointer(u16ptr("Import connections..."))))
 	addInternetMenu(menu)
 	addChannelMenu(menu)
+	addPictureMenu(menu)
 	addExperimentalMenu(menu)
 	var rc rect
 	pGetWindowRect.Call(hMore, uintptr(unsafe.Pointer(&rc)))
@@ -112,6 +113,17 @@ func moreMenu() {
 		turnRelayOff()
 	case idGPUDraw, idGPUEncode:
 		experimentalPicked(int(choice))
+	case idRedraw:
+		redrawPicture()
+	case idSleepTabs:
+		sleepTabs.Store(!sleepTabs.Load())
+		if sleepTabs.Load() {
+			setStatus("Tabs you are not looking at will go to sleep after twenty seconds: their remote PCs stop sending, and this PC puts their pictures away. Clicking a tab wakes it at once.")
+		} else {
+			wakeAll()
+			setStatus("Tabs you are not looking at are kept awake, at a couple of frames a second, as before.")
+		}
+		saveSettings()
 	case channelMenuBase + update.Alpha, channelMenuBase + update.Beta, channelMenuBase + update.Mainline:
 		channelPicked(int(choice) - channelMenuBase)
 	}

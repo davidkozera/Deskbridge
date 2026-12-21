@@ -148,6 +148,7 @@ type dda struct {
 	wantNV12           atomic.Bool    // a capturer wants those
 	nv12Now            atomic.Uintptr // the one for the picture last captured
 	meta               []byte         // room for what Windows says changed in a frame
+	moves              []proto.Move   // what Windows said was moved in the frame just fetched (see changedAreas)
 	lastInto           uintptr        // where the last frame was copied to: only that buffer is up to date
 	lastStride         int            // and how long its rows are
 	lastWhole          time.Time      // when a frame was last copied whole
@@ -325,13 +326,22 @@ func (d *dda) release() {
 // grab gets the next frame for one capturer. With partial (the capturer's
 // buffer has had every frame so far from here), areas and known come back
 // as from fetch.
-func (d *dda) grab(seen *uint64, pix []byte, stride, offX, offY, w, h, waitMs int, partial bool) (result int, areas []proto.Rect, known bool) {
+//
+// moves, when areas are known, lists what Windows said was moved from one
+// place on the screen to another in this frame (a window dragged, a list
+// scrolled the old way), in the order it happened. The places moved to
+// are among the areas.
+func (d *dda) grab(seen *uint64, pix []byte, stride, offX, offY, w, h, waitMs int, partial bool) (result int, areas []proto.Rect, known bool, moves []proto.Move) {
 	if d.dead.Load() {
-		return ddaLost, nil, false
+		return ddaLost, nil, false, nil
 	}
 	done := make(chan struct{})
 	d.jobs <- func() {
+		d.moves = d.moves[:0]
 		result, areas, known = d.grabShared(seen, pix, stride, offX, offY, w, h, waitMs, partial)
+		if known && result == ddaFrame {
+			moves = append(moves, d.moves...)
+		}
 		close(done)
 	}
 	<-done
@@ -448,8 +458,19 @@ func (d *dda) changedAreas(info *frameInfo, w, h int) (areas []proto.Rect, ok bo
 		srcX, srcY               int32
 		left, top, right, bottom int32
 	}
+	d.moves = d.moves[:0]
 	for _, m := range unsafe.Slice((*moveRect)(unsafe.Pointer(&d.meta[0])), int(used)/int(unsafe.Sizeof(moveRect{}))) {
 		add(m.left, m.top, m.right, m.bottom)
+		// Kept for the client to be told (see proto.Move), if it is a
+		// move wholly inside the picture. One that is not is still
+		// covered by its area above, and stops any after it being used:
+		// they may build on it.
+		mv := proto.Move{SX: int(m.srcX), SY: int(m.srcY), DX: int(m.left), DY: int(m.top), W: int(m.right - m.left), H: int(m.bottom - m.top)}
+		if len(d.moves) < 32 && mv.Fits(w, h) {
+			d.moves = append(d.moves, mv)
+		} else {
+			d.moves = append(d.moves, proto.Move{}) // a marker: nothing after this is usable
+		}
 	}
 	used = 0
 	if !hok(hcall(d.dupl, duplGetFrameDirtyRects, uintptr(size), uintptr(unsafe.Pointer(&d.meta[0])), uintptr(unsafe.Pointer(&used)))) || used > size {
@@ -464,6 +485,7 @@ func (d *dda) changedAreas(info *frameInfo, w, h int) (areas []proto.Rect, ok bo
 		total += a.W * a.H
 	}
 	if len(areas) == 0 || len(areas) > 96 || total > w*h/2 {
+		d.moves = d.moves[:0]
 		return nil, false
 	}
 	return areas, true

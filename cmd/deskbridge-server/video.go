@@ -14,10 +14,19 @@ package main
 // Short bursts, such as a window opening or closing, never switch: they are
 // over before video would pay off, and switching costs more than it saves.
 //
-// The encoder is started ahead of time, in the background, so that the
-// switch itself is instant. It and the client's decoder are kept between
-// bursts of motion: every frame reaches the client in order, so the two stay
-// in step and a new burst simply continues the same video stream.
+// Only the part of the screen that is moving becomes video (see
+// internal/motion): a film playing in a window is encoded at the window's
+// size, not the screen's, and everything around it goes on being sent the
+// ordinary way, sharp. If the motion spreads or shrinks, so does the
+// video's part, after a moment.
+//
+// An encoder is started in the background as soon as motion begins, so
+// that the switch itself does not hold anything up, and when another is
+// needed (the part changed, or the link's speed did) the one in use
+// carries on until its successor is ready. It and the client's decoder
+// are kept between bursts of motion: every frame reaches the client in
+// order, so the two stay in step and a new burst simply continues the
+// same video stream.
 
 import (
 	"encoding/binary"
@@ -30,6 +39,7 @@ import (
 	"time"
 
 	"deskbridge/internal/mf"
+	"deskbridge/internal/motion"
 	"deskbridge/internal/proto"
 )
 
@@ -38,11 +48,8 @@ const (
 	useVideo
 	leaveVideo
 
-	enterFraction = 0.20                   // this much of the screen changing...
-	enterAfter    = 500 * time.Millisecond // ...for this long without a pause starts video
-	exitFraction  = 0.03                   // less than this changing...
-	exitAfter     = 300 * time.Millisecond // ...for this long ends it
-	tile          = 64
+	tile       = 64
+	leastVideo = 256 // video's part is no smaller than this each way: encoders refuse tiny pictures
 )
 
 // Encoders that failed are skipped from then on. Index: codec.
@@ -64,9 +71,13 @@ func encodersLeft(codec byte) bool {
 // needs a new encoder.
 type encoderKey struct {
 	codec              byte
+	x, y               int // where on the screen its pictures are from
 	w, h, fps, bitrate int
 	device             uintptr // the graphics device its pictures stay on (see gpuvideo.go); 0 for the usual way
 }
+
+// part is the piece of the screen an encoder's pictures are of.
+func (k encoderKey) part() proto.Rect { return proto.Rect{X: k.x, Y: k.y, W: k.w, H: k.h} }
 
 type warmResult struct {
 	key encoderKey
@@ -75,9 +86,7 @@ type warmResult struct {
 }
 
 type motionVideo struct {
-	s                      *session
-	active                 bool
-	heavySince, quietSince time.Time // zero while not in such a run
+	s *session
 
 	enc       *mf.Encoder
 	key       encoderKey
@@ -86,12 +95,19 @@ type motionVideo struct {
 	warming   bool
 	warm      chan warmResult
 
+	pol         motion.Policy // decides when video is on, and for which part of the screen
+	narrowed    bool          // a new encoder took over a smaller or different part: see redrawOutside
+	lastVideo   time.Time     // when video was last sent: an encoder unused for long is let go
+	fed, silent int           // pictures given to the encoder, and how many of the latest brought nothing out
+	silences    int           // times in a row it had to be restarted for that
+
 	touched map[[2]int]struct{} // screen tiles drawn by video since the last crisp redraw
 
 	gpuDevice uintptr // set for each frame by the loop: the device video can stay on just now, or 0
 	gpuFrame  uintptr // and the picture in hand as a texture there
 	gpuMisses int     // pictures in a row that had no such texture
 
+	fits       bool         // the encoder in use (if any) is for a part that lies inside the screen as it is now
 	wroteAt    time.Time    // when the last frame sent began to be written, and
 	wroteBytes int64        // its size: for measuring the link (see internal/pace)
 	areas      []proto.Rect // changed areas not yet sent along with a frame
@@ -101,10 +117,11 @@ func newMotionVideo(s *session) *motionVideo {
 	return &motionVideo{s: s, warm: make(chan warmResult, 1), touched: map[[2]int]struct{}{}}
 }
 
-// want says which encoder the current settings call for, if any: H.265 if
-// the client can decode it and this PC can encode it, otherwise H.264.
-func (m *motionVideo) want(w, h int, interval time.Duration, quality int) (encoderKey, bool) {
-	if !m.s.videoOn.Load() || w < 64 || h < 64 {
+// want says which encoder the current settings call for, if any, to make
+// video of the given part of the screen: H.265 if the client can decode it
+// and this PC can encode it, otherwise H.264.
+func (m *motionVideo) want(part proto.Rect, interval time.Duration, quality int) (encoderKey, bool) {
+	if !m.s.videoOn.Load() || part.W < 64 || part.H < 64 {
 		return encoderKey{}, false
 	}
 	mask := byte(m.s.codecs.Load())
@@ -112,7 +129,7 @@ func (m *motionVideo) want(w, h int, interval time.Duration, quality int) (encod
 		if mask&c == 0 || !encodersLeft(c) {
 			continue
 		}
-		k := encoderKey{codec: c, w: w &^ 1, h: h &^ 1, fps: int(time.Second / max(interval, time.Millisecond))}
+		k := encoderKey{codec: c, x: part.X, y: part.Y, w: part.W &^ 1, h: part.H &^ 1, fps: int(time.Second / max(interval, time.Millisecond))}
 		if !gpuVideoBroken.Load() {
 			k.device = m.gpuDevice
 		}
@@ -125,7 +142,13 @@ func (m *motionVideo) want(w, h int, interval time.Duration, quality int) (encod
 		if rate > 60 {
 			rate = 60 * math.Sqrt(rate/60)
 		}
-		k.bitrate = int(min(max(float64(k.w*k.h)*rate*bpp, 2e6), 80e6))
+		// However little that comes to, no less than 2 Mbit/s (1 for a
+		// small part of the screen).
+		least := 2e6
+		if k.w*k.h < 1000000 {
+			least = 1e6
+		}
+		k.bitrate = int(min(max(float64(k.w*k.h)*rate*bpp, least), 80e6))
 		// A link slower than that gets what it can carry.
 		if ceiling := m.s.link.VideoCap(time.Now()); ceiling > 0 {
 			k.bitrate = min(k.bitrate, ceiling)
@@ -135,11 +158,19 @@ func (m *motionVideo) want(w, h int, interval time.Duration, quality int) (encod
 	return encoderKey{}, false
 }
 
+// partial reports whether video may cover only part of the screen: the
+// client must know how to place it, and the picture must be coming through
+// memory (video kept on the graphics card is made of whole pictures).
+func (m *motionVideo) partial() bool {
+	return m.s.can.Load()&proto.CanPlaceVideo != 0 && (m.gpuDevice == 0 || gpuVideoBroken.Load())
+}
+
 func (m *motionVideo) dropEncoder() {
 	if m.enc != nil {
 		m.enc.Close()
 		m.enc = nil
 	}
+	m.fed, m.silent = 0, 0
 }
 
 func (m *motionVideo) close() {
@@ -154,7 +185,10 @@ func (m *motionVideo) close() {
 }
 
 // ready makes sure the wanted encoder exists, starting it in the background
-// if not, and reports whether it can be used right now. It never waits.
+// if not, and reports whether there is one to use right now: the wanted
+// one, or the one from before, which carries on while its successor is
+// being started so that the video does not stop for the change. It never
+// waits.
 func (m *motionVideo) ready(key encoderKey) bool {
 	select {
 	case r := <-m.warm:
@@ -164,23 +198,32 @@ func (m *motionVideo) ready(key encoderKey) bool {
 			// Not the encoder's fault, as far as is known: it is the
 			// experimental way of feeding it that is given up.
 			log.Printf("video: keeping the picture on the graphics card did not work (%v); making video the usual way", r.err)
+			m.s.note("video: graphics-card path failed to start: %v", r.err)
 			gpuVideoBroken.Store(true)
 		case r.err != nil:
 			log.Printf("video: %s encoder unusable, trying the next one: %v", mf.CodecName(r.key.codec), r.err)
+			m.s.note("video: %s encoder unusable: %v", mf.CodecName(r.key.codec), r.err)
 			encoderSkip[r.key.codec].Add(1)
-		case r.key != key || m.enc != nil:
-			r.enc.Close() // settings changed while it was starting
+		case r.key != key:
+			r.enc.Close() // what is wanted changed while it was starting
 		default:
+			was := m.enc != nil
+			if was && m.key.part() != r.key.part() {
+				m.narrowed = true // what the old one drew outside the new one's part needs redrawing
+			}
+			m.dropEncoder()
 			m.enc, m.key, m.started, m.newStream = r.enc, r.key, time.Now(), true
-			log.Printf("video: ready: %v, %d fps, %.1f Mbit/s", r.enc, key.fps, float64(key.bitrate)/1e6)
+			m.lastVideo, m.fits = m.started, true
+			log.Printf("video: ready: %v, %d by %d at %d,%d, %d fps, %.1f Mbit/s", r.enc, key.w, key.h, key.x, key.y, key.fps, float64(key.bitrate)/1e6)
+			m.s.note("video: encoder ready: %v, %dx%d at %d,%d, %d fps, %.1f Mbit/s", r.enc, key.w, key.h, key.x, key.y, key.fps, float64(key.bitrate)/1e6)
 			m.s.c.Send(proto.MsgNotice, false, append([]byte{proto.NoticeVideo}, fmt.Sprintf("Motion is being sent as %s video, encoded by: %v.", mf.CodecName(key.codec), r.enc)...))
 		}
 	default:
 	}
-	if m.enc != nil && m.key != key {
-		m.dropEncoder()
+	if m.enc != nil && m.key != key && (m.key.codec != key.codec || m.key.device != key.device || !m.fits) {
+		m.dropEncoder() // it cannot stand in for the one wanted
 	}
-	if m.enc == nil && !m.warming {
+	if (m.enc == nil || m.key != key) && !m.warming {
 		m.warming = true
 		skip := int(encoderSkip[key.codec].Load())
 		go func() {
@@ -191,77 +234,79 @@ func (m *motionVideo) ready(key encoderKey) bool {
 	return m.enc != nil
 }
 
-// decide looks at how much of the screen changed (area, in pixels) and says
-// how this frame should be sent. fresh means a full redraw is due anyway.
+// decide looks at what changed on the w×h screen in this frame and says
+// how it should be sent: the ordinary way, or with the moving part as
+// video (m.key.part() then says which part). fresh means a full redraw is
+// due anyway; waiting says which tiles are only changed because they have
+// not been sent yet, which is not motion.
 //
-// On a slow link video starts sooner and for smaller changes: a moving
-// picture costs far less as video than as freshly drawn tiles, and there
-// the difference is between following the motion and falling behind it.
-func (m *motionVideo) decide(area, w, h int, fresh bool, interval time.Duration, quality int) int {
+// When video starts and ends, and which part of the screen it covers, is
+// decided by internal/motion; this sees to the encoders it asks for.
+func (m *motionVideo) decide(rects []proto.Rect, waiting func(tx, ty int) bool, w, h int, fresh bool, interval time.Duration, quality int) int {
 	if m.s.restart.Swap(false) {
 		m.dropEncoder() // the next video frame starts a new stream the client can pick up
 	}
-	key, wanted := m.want(w, h, interval, quality)
-	ready := false
-	if wanted {
-		ready = m.ready(key)
-	} else {
-		m.dropEncoder() // switched off: the client may drop its decoder, so start afresh next time
-	}
 	now := time.Now()
+	m.pol.Size(w, h, tile)
+	if p := m.key.part(); m.enc != nil {
+		m.fits = p.X+p.W <= w && p.Y+p.H <= h
+	}
 	if fresh {
 		// Everything is about to be redrawn the ordinary way.
-		m.active, m.heavySince, m.quietSince = false, time.Time{}, time.Time{}
+		if m.pol.Active {
+			m.s.note("video: off (the whole picture is being redrawn)")
+		}
+		m.pol.Fresh()
+		m.narrowed = false
 		clear(m.touched)
 		m.areas = nil
+		if m.enc != nil && !m.fits {
+			m.dropEncoder() // the screen changed size under it
+		}
 		return useTiles
 	}
-	frac := float64(area) / float64(max(w*h, 1))
-	enterAt, enterWait := enterFraction, enterAfter
-	if m.s.link.Limited() {
-		enterAt, enterWait = 0.06, 100*time.Millisecond
+	if !m.s.videoOn.Load() {
+		m.dropEncoder() // switched off: the client may drop its decoder, so start afresh next time
+		if m.pol.Stop() == motion.Leave {
+			return leaveVideo
+		}
+		return useTiles
 	}
-
-	if !m.active {
-		if frac < enterAt {
-			m.heavySince = time.Time{}
-			return useTiles
+	o := motion.Options{Tile: tile, Least: leastVideo, Partial: m.partial(), Limited: m.s.link.Limited(), Note: m.s.note}
+	switch m.pol.Step(now, rects, waiting, w, h, o, func(part proto.Rect) (proto.Rect, bool) {
+		key, wanted := m.want(part, interval, quality)
+		if !wanted {
+			m.dropEncoder()
+			return proto.Rect{}, false
 		}
-		if m.heavySince.IsZero() {
-			m.heavySince = now
+		if !m.ready(key) {
+			return proto.Rect{}, false
 		}
-		if !ready || now.Sub(m.heavySince) < enterWait {
-			return useTiles
-		}
-		m.active, m.heavySince, m.quietSince = true, time.Time{}, time.Time{}
+		return m.key.part(), true
+	}) {
+	case motion.Video:
 		return useVideo
-	}
-	if !ready {
-		m.active = false
+	case motion.Leave:
 		return leaveVideo
 	}
-	if frac >= exitFraction {
-		m.quietSince = time.Time{}
-	} else if m.quietSince.IsZero() {
-		m.quietSince = now
+	// An encoder nothing has needed for a couple of minutes is let go,
+	// with the memory it holds. The next video starts afresh.
+	if m.enc != nil && !m.warming && !m.pol.Heavy() && now.Sub(m.lastVideo) > 2*time.Minute {
+		m.dropEncoder()
+		m.s.note("video: encoder let go after two minutes unused")
 	}
-	if !m.quietSince.IsZero() && now.Sub(m.quietSince) >= exitAfter {
-		m.active = false
-		return leaveVideo
-	}
-	return useVideo
+	return useTiles
 }
 
-// send encodes the captured frame and sends what the encoder produced,
-// together with the areas that changed so the client redraws only those.
-// It reports whether anything was sent.
-// send encodes the picture and sends it as video. captured is when the
-// picture was taken off the screen; it goes ahead of the frame, so that
-// the client can show frames as evenly as they were captured and in step
-// with the sound.
+// send encodes the video's part of the captured picture and sends what
+// the encoder produced, together with the areas that changed (all inside
+// that part) so the client redraws only those. It reports whether anything
+// was sent. captured is when the picture was taken off the screen; it goes
+// ahead of the frame, so that the client can show frames as evenly as they
+// were captured and in step with the sound.
 func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured time.Time) (bool, error) {
 	if m.enc == nil {
-		m.active = false
+		m.pol.Active = false
 		return false, errors.New("no encoder")
 	}
 	k := m.key
@@ -273,7 +318,7 @@ func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured ti
 		}
 	}
 	if m.areas = append(m.areas, rects...); len(m.areas) > 2000 {
-		m.areas = []proto.Rect{{X: 0, Y: 0, W: k.w, H: k.h}}
+		m.areas = []proto.Rect{k.part()}
 	}
 
 	var pkts []mf.Packet
@@ -292,22 +337,43 @@ func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured ti
 			log.Printf("video: keeping the picture on the graphics card stopped working (%v); making video the usual way", err)
 			gpuVideoBroken.Store(true)
 			m.dropEncoder()
-			m.active = false
+			m.pol.Active = false
 			return false, err
 		}
 	} else {
-		pkts, err = m.enc.Encode(func(dst []byte) { proto.BGRAToNV12(dst, pix, pixW, k.w, k.h) }, time.Since(m.started))
+		// Its part of the picture starts k.y rows down and k.x pixels in.
+		from := pix[(k.y*pixW+k.x)*4:]
+		pkts, err = m.enc.Encode(func(dst []byte) { proto.BGRAToNV12(dst, from, pixW, k.w, k.h) }, time.Since(m.started))
 	}
 	if err != nil {
 		log.Printf("video: %s stopped working, trying the next encoder: %v", m.enc.Name, err)
+		m.s.note("video: encoder %s stopped working: %v", m.enc.Name, err)
 		encoderSkip[k.codec].Add(1)
 		m.dropEncoder()
-		m.active = false
+		m.pol.Active = false
 		return false, err
 	}
+	// An encoder that takes pictures and gives nothing back has stuck.
+	// (A few at the start are normal: some hold on to the first ones.)
+	// Start another; if that does the same, move on to the next kind.
+	if m.fed++; len(pkts) > 0 {
+		m.silent, m.silences = 0, 0
+	} else if m.silent++; m.silent >= max(3*k.fps/2, 30) {
+		m.silences++
+		log.Printf("video: %s took %d pictures and produced nothing; restarting it", m.enc.Name, m.silent)
+		m.s.note("repair: encoder %s produced nothing for %d pictures; restarted (time %d)", m.enc.Name, m.silent, m.silences)
+		if m.silences >= 2 {
+			encoderSkip[k.codec].Add(1)
+			m.silences = 0
+		}
+		m.dropEncoder()
+		m.pol.Active = false
+		return false, errors.New("the encoder produced nothing")
+	}
 	m.wroteAt, m.wroteBytes = time.Now(), 0
+	m.lastVideo = m.wroteAt
 	for _, p := range pkts {
-		hdr := make([]byte, 8, 8+8*len(m.areas))
+		hdr := make([]byte, 8, 12+8*len(m.areas))
 		if p.Key {
 			hdr[0] |= 1
 		}
@@ -319,6 +385,12 @@ func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured ti
 		binary.LittleEndian.PutUint16(hdr[2:], uint16(k.w))
 		binary.LittleEndian.PutUint16(hdr[4:], uint16(k.h))
 		binary.LittleEndian.PutUint16(hdr[6:], uint16(len(m.areas)))
+		if m.partial() {
+			// Where on the picture this video belongs.
+			hdr[0] |= 4
+			hdr = binary.LittleEndian.AppendUint16(hdr, uint16(k.x))
+			hdr = binary.LittleEndian.AppendUint16(hdr, uint16(k.y))
+		}
 		for _, r := range m.areas {
 			for _, v := range []int{r.X, r.Y, r.W, r.H} {
 				hdr = binary.LittleEndian.AppendUint16(hdr, uint16(v))
@@ -335,6 +407,29 @@ func (m *motionVideo) send(pix []byte, pixW int, rects []proto.Rect, captured ti
 		}
 	}
 	return len(pkts) > 0, nil
+}
+
+// redrawOutside is for when a new encoder has taken over with a different
+// part of the screen: whatever the old one drew outside the new part is
+// marked, as markForRedraw does, to be sent again the ordinary way. It
+// reports whether anything was.
+func (m *motionVideo) redrawOutside(prev []byte, w int) bool {
+	if !m.narrowed {
+		return false
+	}
+	m.narrowed = false
+	part, any := m.key.part(), false
+	for t := range m.touched {
+		if motion.Touches(proto.Rect{X: t[0] * tile, Y: t[1] * tile, W: tile, H: tile}, part) {
+			continue
+		}
+		if o := (t[1]*tile*w + t[0]*tile) * 4; o < len(prev) {
+			prev[o] ^= 0xFF
+			any = true
+		}
+		delete(m.touched, t)
+	}
+	return any
 }
 
 // markForRedraw makes the ordinary method resend, pixel-perfect, every tile

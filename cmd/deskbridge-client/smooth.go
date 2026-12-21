@@ -59,6 +59,7 @@ func newPresenter(l *link, video *videoSink) *playout.Queue {
 		video.mu.Unlock()
 		if cur.Load() == l { // only the connection in front is on show
 			framesShown.Add(1)
+			shownTotal.Add(1)
 			pPostMessage.Call(hView, wmRepaint, 0, 0)
 		}
 	}, videoWait)

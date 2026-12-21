@@ -215,6 +215,13 @@ STEAM DECK
     "deskbridge-steamos status" shows what the Deck found it could do.
     If ffmpeg is missing or nothing works, motion goes as changed
     tiles as before, and the log says why.
+  - From 1.14.0-alpha.11 it does what a Windows server does to keep
+    things small and quick (see "VIDEO FOR MOTION"): only the moving
+    part of the screen becomes video, scrolling is sent as "shift what
+    you have", pieces of screen the client has seen are not sent
+    again, and a tab nobody is looking at goes to sleep (if no client
+    is looking, the Deck stops reading its screen). It keeps the same
+    record for "Save diagnostics" too.
   - In Desktop mode on Wayland, the desktop says which parts of the
     screen it redrew, and only those are fetched, so a still desktop
     costs the Deck very little. (Game mode and X11 do not say; there
@@ -361,6 +368,19 @@ USING THE CLIENT
     them, and lips match voices.
   - This applies only while video is playing. Ordinary work (typing,
     the pointer, windows) is shown the moment it arrives, as before.
+
+  Tabs you are not looking at. A connection behind another tab used to
+  be kept ticking over at a couple of frames a second, with its whole
+  picture held in memory (33 MB for a 4K screen). Now, twenty seconds
+  after you leave a tab, its remote PC is told to stop sending
+  altogether: it lets go of its screen capture and video encoder, and
+  this PC squeezes the tab's picture down to a megabyte or two and lets
+  its video decoder go. The connection stays up, and copy and paste
+  still works. Click the tab and the picture is back at once, as it was,
+  followed within a moment by a fresh one from the remote PC. More >
+  "Let tabs I am not looking at sleep" switches this off. It needs a
+  server of 1.14.0-alpha.11 or newer; an older one is kept ticking over
+  as before.
 
   Two experimental switches, at the bottom of the More menu, move more
   of the work of video onto the graphics cards. Both are off unless you
@@ -692,6 +712,31 @@ VIDEO FOR MOTION
     motion" to switch it off altogether.
   - Details of what the server tried are in deskbridge.log.
 
+  Only the part of the screen that is moving becomes video (from
+  1.14.0-alpha.11, between a client and server that both have it). A
+  film playing in a window is encoded at the window's size, which is
+  far less work than encoding the whole screen, and everything around
+  it carries on being sent as exact pixels, at once. If the motion
+  spreads (you scroll the page the film is on) the video widens to
+  cover it within a third of a second; a few seconds after it shrinks
+  again, so does the video. When most of the screen is moving, all of
+  it is video, as before. The two experimental graphics-card switches
+  use video of the whole screen.
+
+  Three other things keep ordinary screen updates small:
+
+  - Scrolling. When a page scrolls, the client is told to shift the
+    picture it already has, and is sent only the strip that came into
+    view. The same goes for anything Windows itself reports as moved.
+  - Seen before. The client keeps the pieces of screen it is sent (as
+    they arrived, compressed: up to 24 MB for a connection). When the
+    same pixels are wanted again (a menu opening a second time, the
+    button under the pointer lighting up, the window you switched back
+    to) the server sends a few bytes saying which piece, and no
+    picture.
+  - Sleeping tabs. See "Tabs you are not looking at" under USING THE
+    CLIENT.
+
 COPY AND PASTE
   While connected, whatever you copy on one PC can be pasted on the
   other: text, formatted text, pictures and screenshots, spreadsheet
@@ -764,6 +809,33 @@ LIMITS
 
 TROUBLESHOOTING
   The service writes deskbridge.log in C:\Program Files\Deskbridge.
+
+  If the picture goes wrong (black or stale patches, the wrong colours):
+  More > "Redraw the picture" has the remote PC send all of it again
+  from nothing. Then click "Save diagnostics" at the bottom of the pane
+  and send the file to the author, saying what you saw.
+
+  "Save diagnostics" saves a text file of how things have been going
+  for the last couple of minutes: a line a second of vital signs
+  (frames, sizes, timings, memory, the connection's speed) and a line
+  for each thing of note (video starting and stopping, a part being
+  restarted), from this PC and from every remote PC connected at that
+  moment (Windows or Steam Deck, 1.14.0-alpha.11 or newer). Click it
+  soon after the trouble: older lines make way for newer. The file has
+  no passwords, keys, relay codes or network addresses in it; it does
+  have the names you gave your connections. Nothing is sent anywhere
+  unless you send it. The record is kept in memory only.
+
+  Three things are put right without your doing anything, and noted in
+  that record with the word "repair": a video encoder or decoder that
+  takes pictures and produces nothing is restarted (and passed over if
+  it does it again); a client that stops acknowledging what it is sent,
+  though it is plainly still connected, is no longer waited for; and a
+  connection whose screen loop on the server has stopped turning for
+  half a minute is closed, so that the client reconnects to a fresh
+  one. Should that happen twice in two minutes on a Windows server, its
+  worker is started afresh (the service brings it straight back, and
+  the client reconnects by itself).
 
 RUNNING THE SERVER WITHOUT INSTALLING
   deskbridge-server.exe can also be started by hand from a command

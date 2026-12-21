@@ -144,6 +144,7 @@ func experimentalPicked(id int) {
 	switch id {
 	case idGPUDraw:
 		gpuDraw.Store(!gpuDraw.Load())
+		resendSettings() // whether video may cover only part of the picture goes with it
 		if !gpuDraw.Load() {
 			hideVideo()
 			setStatus("Video is drawn the usual way again.")

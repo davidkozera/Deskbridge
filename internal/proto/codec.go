@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"errors"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"io"
 	"sync"
@@ -204,6 +205,22 @@ func DecodeRect(enc byte, data []byte, r Rect, fb []byte, fbW, fbH int) error {
 		b := img.Bounds()
 		if b.Dx() != r.W || b.Dy() != r.H {
 			return errors.New("jpeg size mismatch")
+		}
+		if yc, ok := img.(*image.YCbCr); ok {
+			// Nearly every picture comes out in this form. Converting
+			// it directly is several times quicker than asking for one
+			// pixel at a time below, and gives the very same result.
+			for y := 0; y < r.H; y++ {
+				o := ((r.Y+y)*fbW + r.X) * 4
+				yi := yc.YOffset(b.Min.X, b.Min.Y+y)
+				for x := 0; x < r.W; x++ {
+					ci := yc.COffset(b.Min.X+x, b.Min.Y+y)
+					cr, cg, cb := color.YCbCrToRGB(yc.Y[yi+x], yc.Cb[ci], yc.Cr[ci])
+					fb[o], fb[o+1], fb[o+2], fb[o+3] = cb, cg, cr, 255
+					o += 4
+				}
+			}
+			return nil
 		}
 		for y := 0; y < r.H; y++ {
 			o := ((r.Y+y)*fbW + r.X) * 4

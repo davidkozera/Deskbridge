@@ -27,6 +27,7 @@ import (
 	"unsafe"
 
 	"deskbridge/internal/proto"
+	"deskbridge/internal/recorder"
 )
 
 const (
@@ -184,17 +185,20 @@ func activate(tb *tab, byPerson bool) {
 	var l *link
 	if tb != nil {
 		l = tb.l
+		recorder.Note("tab %q brought to the front", tb.target.name)
 	}
 	cur.Store(l)
 	framesShown.Store(0)
 	measuredFPS = -1
 	if old != nil && old.l != nil {
-		sendSettings(old.l) // down to the background rate
+		old.l.behindAt.Store(time.Now().UnixNano()) // it sleeps once it has been behind a while (see sleep.go)
+		sendSettings(old.l)                         // down to the background rate
 		if l == nil && old.l.peer != nil {
 			old.l.peer.Deactivate()
 		}
 	}
 	if l != nil {
+		wakeLink(l) // if it was asleep, its picture comes back first
 		sendSettings(l)
 		if l.peer != nil {
 			// Coming from another tab, what was copied while that one was
@@ -623,6 +627,14 @@ func connectFinished(res *connectResult) {
 			l.peer.Activate(false)
 		}
 	}
+	route := "on the local network"
+	switch {
+	case l.direct:
+		route = "across the internet, directly"
+	case l.relayed:
+		route = "across the internet, through the relay"
+	}
+	recorder.Note("tab %q: connected %s", tb.target.name, route)
 	go sender(l)
 	go receiver(l)
 	go heartbeat(l)
@@ -659,6 +671,7 @@ func onDisconnected(id uintptr) {
 		return
 	}
 	l := tb.l
+	recorder.Note("tab %q: the connection was lost", tb.target.name)
 	keepThumb(l, tb.target.name) // for its card on the home screen
 	tb.l = nil
 	l.close()

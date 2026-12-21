@@ -23,7 +23,7 @@ const (
 	MsgCursor       = 4  // system cursor id u16
 	MsgAudioFmt     = 5  // sample rate u32 (always 16-bit stereo)
 	MsgAudio        = 6  // s16le stereo PCM
-	MsgVideo        = 7  // flags u8 (1=key frame, 2=new stream), codec u8, w u16, h u16, n u16, n changed areas (x,y,w,h u16), one encoded frame
+	MsgVideo        = 7  // flags u8 (1=key frame, 2=new stream, 4=placed), codec u8, w u16, h u16, n u16, if placed x u16, y u16 (where on the picture the video goes), n changed areas of the picture (x,y,w,h u16), one encoded frame
 	MsgNotice       = 8  // kind u8 (NoticeVideo, NoticeCapture), then UTF-8 text for the client's pane
 	MsgUpdateResult = 9  // ok u8, then text: the server's answer to an update it was sent
 	MsgMonitors     = 10 // selected i8 (-1 = all), count u8, then per display: x i32, y i32, w u32, h u32, flags u8 (1 = main)
@@ -36,6 +36,13 @@ const (
 	MsgStamp        = 48 // u32: when the video frame that follows was captured, in milliseconds on the server's clock (see internal/playout)
 	MsgWakeInfo     = 46 // six bytes for each of the server's network adapters in use: the hardware addresses to wake it by (see internal/wake); none from a server that cannot be woken
 	MsgModes        = 12 // current w u16, h u16, count u8, then that many (w u16, h u16): resolutions the shown display supports
+	MsgFeatures     = 51 // u8: what this server can do beyond the basics, a bit for each of the Feat values
+	MsgMove         = 52 // from x, y, to x, y, w, h (u16 each): part of the picture the client has moved to another place in it
+	MsgRectStore    = 53 // id u32, then as MsgRect: draw it, and keep what was sent under that number
+	MsgRectUse      = 54 // id u32, x u16, y u16: draw what was kept under that number, here
+	MsgCacheDrop    = 55 // id u32, any number of them: forget what was kept under those numbers
+	MsgAsleep       = 56 // u8: 1 once the server has stopped sending the screen as MsgSleep asked, 0 when it starts again
+	MsgRecord       = 57 // text: the server's record of how it has been doing lately, as MsgRecordGet asked (see internal/recorder)
 )
 
 // Client -> server
@@ -45,7 +52,7 @@ const (
 	MsgMouseBtn      = 18 // button u8 (0=L 1=R 2=M 3=X1 4=X2), down u8, x,y u16
 	MsgWheel         = 19 // delta i16, horizontal u8
 	MsgKey           = 20 // vk u16, scan u16, flags u8 (1=extended, 2=up)
-	MsgSettings      = 21 // fps u8, quality u8, audio on u8, allow sleep u8, clipboard on u8, video on u8, decodable codecs u8 (bit per codec), fast capture u8
+	MsgSettings      = 21 // fps u8, quality u8, audio on u8, allow sleep u8, clipboard on u8, video on u8, decodable codecs u8 (bit per codec), fast capture u8, video kept on the graphics card u8, what the client understands u8 (the Can values)
 	MsgVideoRestart  = 22 // the client lost its decoder: begin a new video stream
 	MsgUpdateBegin   = 23 // "version\nsignature\nsize": a signed setup program follows, for the server to install
 	MsgUpdateData    = 24 // bytes of the setup program
@@ -58,6 +65,9 @@ const (
 	MsgWake          = 47 // six bytes for each hardware address: broadcast a wake-up for them on the server's own network
 	MsgPing          = 28 // "are you there?", sent every couple of seconds
 	MsgSetResolution = 29 // w u16, h u16: change the shown display's resolution; 0,0 puts it back
+	MsgSleep         = 58 // u8: 1 stops the server sending this client the screen (a tab nobody is looking at), 0 starts it again with a whole picture
+	MsgRefresh       = 59 // send the whole picture again, start video afresh and forget what the client was told to keep
+	MsgRecordGet     = 60 // ask for the server's record of how it has been doing
 )
 
 // Things the client can ask the server to do that cannot be done by sending
@@ -81,6 +91,20 @@ const (
 	NoticeReplaced = 5 // another client connected and took this one's place
 )
 
+// What a server says it can do, in MsgFeatures.
+const (
+	FeatSleep   = 1 // MsgSleep
+	FeatRefresh = 2 // MsgRefresh
+	FeatRecord  = 4 // MsgRecordGet
+)
+
+// What a client says it understands, in the tenth byte of MsgSettings.
+const (
+	CanPlaceVideo = 1 // video that covers only part of the picture (flag 4 of MsgVideo)
+	CanMove       = 2 // MsgMove
+	CanCache      = 4 // MsgRectStore, MsgRectUse and MsgCacheDrop
+)
+
 // Video codecs. The values are also bit positions in the settings message.
 const (
 	CodecHEVC = 1 // H.265
@@ -95,7 +119,11 @@ type Conn struct {
 	mu   sync.Mutex
 	w    *bufio.Writer
 	sent atomic.Int64
+	got  atomic.Int64
 }
+
+// Received is how many bytes of messages have arrived.
+func (c *Conn) Received() int64 { return c.got.Load() }
 
 // Sent is how many bytes of messages have been handed over for sending.
 func (c *Conn) Sent() int64 { return c.sent.Load() }
@@ -144,6 +172,7 @@ func (c *Conn) Read() (byte, []byte, error) {
 	if _, err := io.ReadFull(c.r, buf); err != nil {
 		return 0, nil, err
 	}
+	c.got.Add(int64(n) + 5)
 	return hdr[0], buf, nil
 }
 
