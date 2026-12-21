@@ -308,6 +308,28 @@ USING THE CLIENT
     account like the remembered passwords, and each is deleted when
     you Forget its connection.
 
+  WATCHING VIDEO
+  When something on the remote screen is moving (a film, a game), the
+  server sends that as video. From 1.14.0 it also keeps it smooth and in
+  step with the sound:
+
+  - The server takes each picture as Windows presents it, in step with
+    the video being played, and marks it with the moment it was taken.
+  - The client holds each video frame for a moment and shows it a fixed
+    time after it was taken: about a tenth of a second, the same as
+    sound takes to come out of this PC's speakers. Frames then play as
+    evenly as they were taken however unevenly the network delivered
+    them, and lips match voices.
+  - This applies only while video is playing. Ordinary work (typing,
+    the pointer, windows) is shown the moment it arrives, as before.
+
+  If voices come a little before or after lips on your PC, there is an
+  adjustment: close the client, open its settings file
+  (%APPDATA%\Deskbridge\client.txt) in Notepad, and change the line
+  "lipsync=0". The number is milliseconds added to the picture's wait:
+  try 60 if the sound is late, -40 if the picture is. It can be from
+  -200 to 300.
+
   WAKING A SLEEPING PC
   The client can wake a PC that has gone to sleep, using "Wake-on-LAN":
   a special packet that a sleeping PC's network adapter still listens

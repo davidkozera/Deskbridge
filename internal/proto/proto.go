@@ -32,6 +32,7 @@ const (
 	MsgControl      = 14 // u8 (1: this client is in control of the mouse and keyboard; 0: it is not), then the name of the PC that is
 	MsgLinkInfo     = 45 // u32 kbit/s the link carries (0: no limit seen), u16 round trip in ms (see internal/pace)
 	MsgRelayInfo    = 15 // "id\naddress": this server's ID at its relay and the relay's address, or "\n" if it uses none (see internal/relay)
+	MsgStamp        = 48 // u32: when the video frame that follows was captured, in milliseconds on the server's clock (see internal/playout)
 	MsgWakeInfo     = 46 // six bytes for each of the server's network adapters in use: the hardware addresses to wake it by (see internal/wake); none from a server that cannot be woken
 	MsgModes        = 12 // current w u16, h u16, count u8, then that many (w u16, h u16): resolutions the shown display supports
 )
