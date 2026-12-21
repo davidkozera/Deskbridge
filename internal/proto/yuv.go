@@ -127,16 +127,36 @@ func PlaneLayout(n, width, height, strideHint, rowsHint int) (stride, rows int, 
 // leaving everything else in dst untouched. Areas are clipped to w×h and
 // must start on even coordinates (screen tiles do).
 func NV12RectsToBGRA(dst []byte, dstW int, yPlane, uvPlane []byte, stride, w, h int, rects []Rect) {
+	NV12RectsToBGRAAt(dst, dstW, yPlane, uvPlane, stride, w, h, 0, 0, rects)
+}
+
+// NV12RectsToBGRAAt is NV12RectsToBGRA for a w×h video picture that
+// belongs at (atX, atY) of the picture in dst and not at its corner. The
+// areas are places in dst's picture; whatever of them lies outside the
+// video is left alone. atX and atY must be even.
+func NV12RectsToBGRAAt(dst []byte, dstW int, yPlane, uvPlane []byte, stride, w, h, atX, atY int, rects []Rect) {
 	w &^= 1
 	h &^= 1
+	if atX < 0 || atY < 0 || atX&1 != 0 || atY&1 != 0 || dstW <= 0 || atX+w > dstW || (atY+h)*dstW*4 > len(dst) {
+		return
+	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, runtime.NumCPU())
 	for _, r := range rects {
-		if r.X < 0 || r.Y < 0 || r.X&1 != 0 || r.Y&1 != 0 || r.X >= w || r.Y >= h {
+		// In the video's own coordinates from here on.
+		rx, ry := r.X-atX, r.Y-atY
+		rw, rh := r.W, r.H
+		if rx < 0 {
+			rw, rx = rw+rx, 0
+		}
+		if ry < 0 {
+			rh, ry = rh+ry, 0
+		}
+		if rx&1 != 0 || ry&1 != 0 || rx >= w || ry >= h {
 			continue
 		}
-		x1, y1 := min(r.X+r.W, w)&^1, min(r.Y+r.H, h)&^1
-		if x1 <= r.X || y1 <= r.Y {
+		x1, y1 := min(rx+rw, w)&^1, min(ry+rh, h)&^1
+		if x1 <= rx || y1 <= ry {
 			continue
 		}
 		wg.Add(1)
@@ -146,7 +166,7 @@ func NV12RectsToBGRA(dst []byte, dstW int, yPlane, uvPlane []byte, stride, w, h 
 			for y := y0; y < y1; y++ {
 				ys := yPlane[y*stride+x0 : y*stride+x1]
 				uvs := uvPlane[(y/2)*stride+x0 : (y/2)*stride+x1]
-				d := dst[(y*dstW+x0)*4 : (y*dstW+x1)*4]
+				d := dst[((y+atY)*dstW+x0+atX)*4 : ((y+atY)*dstW+x1+atX)*4]
 				for x := 0; x < x1-x0; x += 2 {
 					u, v := int(uvs[x])-128, int(uvs[x+1])-128
 					rv, gv, bv := 459*v+128, -55*u-136*v+128, 541*u+128
@@ -157,7 +177,7 @@ func NV12RectsToBGRA(dst []byte, dstW int, yPlane, uvPlane []byte, stride, w, h 
 					d[p+4], d[p+5], d[p+6], d[p+7] = clamp8((c+bv)>>8), clamp8((c+gv)>>8), clamp8((c+rv)>>8), 255
 				}
 			}
-		}(r.X, r.Y)
+		}(rx, ry)
 	}
 	wg.Wait()
 }

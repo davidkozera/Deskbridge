@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -261,8 +262,19 @@ func TestLiveVideo(t *testing.T) {
 	}
 	c := proto.NewConn(tc)
 	// 30 frames a second, quality 80, sound off, video on, both codecs.
-	c.Send(proto.MsgSettings, true, []byte{30, 80, 0, 0, 0, 1, proto.CodecH264 | proto.CodecHEVC, 0})
+	settings := []byte{30, 80, 0, 0, 0, 1, proto.CodecH264 | proto.CodecHEVC, 0}
+	// With DESKBRIDGE_TEST_PLACED the film plays in a window, and the
+	// client says it can place video that covers part of the picture.
+	placed := os.Getenv("DESKBRIDGE_TEST_PLACED") != ""
+	if placed {
+		settings = append(settings, 0, proto.CanPlaceVideo)
+	}
+	c.Send(proto.MsgSettings, true, settings)
 	var (
+		vx, vy, wrongFlag   int
+		tilesDuringVideo    int
+		outsideAreas        int
+		screenW, screenH    int
 		stream              []byte
 		stamps              []uint32
 		stamp               uint32
@@ -287,12 +299,31 @@ func TestLiveVideo(t *testing.T) {
 			stamp, stamped = binary.LittleEndian.Uint32(p), true
 		case proto.MsgVideo:
 			n := int(binary.LittleEndian.Uint16(p[6:]))
+			at := 8
+			if p[0]&4 != 0 {
+				at = 12
+			}
+			if (p[0]&4 != 0) != placed {
+				wrongFlag++
+			}
 			if first {
 				first = false
 				if p[0]&3 != 3 {
 					notKeyed++
 				}
 				codec, vw, vh = p[1], int(binary.LittleEndian.Uint16(p[2:])), int(binary.LittleEndian.Uint16(p[4:]))
+				if at == 12 {
+					vx, vy = int(binary.LittleEndian.Uint16(p[8:])), int(binary.LittleEndian.Uint16(p[10:]))
+				}
+			}
+			// Every changed area that comes with video lies inside it.
+			for i := 0; i < n; i++ {
+				q := p[at+8*i:]
+				ax, ay := int(binary.LittleEndian.Uint16(q)), int(binary.LittleEndian.Uint16(q[2:]))
+				aw, ah := int(binary.LittleEndian.Uint16(q[4:])), int(binary.LittleEndian.Uint16(q[6:]))
+				if ax < vx || ay < vy || ax+aw > vx+vw || ay+ah > vy+vh {
+					outsideAreas++
+				}
 			}
 			if !stamped {
 				unstamped++
@@ -300,14 +331,19 @@ func TestLiveVideo(t *testing.T) {
 				stamps = append(stamps, stamp)
 			}
 			stamped = false
-			stream = append(stream, p[8+8*n:]...)
+			stream = append(stream, p[at+8*n:]...)
 			videoFrames++
 			lastVideo = time.Now()
 		case proto.MsgRect:
 			tiles++
 			if videoFrames > 0 {
 				tilesAfterVideo++
+				if time.Since(lastVideo) < 100*time.Millisecond {
+					tilesDuringVideo++
+				}
 			}
+		case proto.MsgSize:
+			screenW, screenH = int(binary.LittleEndian.Uint32(p)), int(binary.LittleEndian.Uint32(p[4:]))
 		case proto.MsgFrameEnd:
 			c.Send(proto.MsgAck, true)
 		case proto.MsgNotice:
@@ -323,6 +359,17 @@ func TestLiveVideo(t *testing.T) {
 	t.Logf("%d video frames (codec %d, %d by %d), %d tiles in all, %d after video began", videoFrames, codec, vw, vh, tiles, tilesAfterVideo)
 	if videoFrames < 30 {
 		t.Fatalf("only %d frames of video arrived", videoFrames)
+	}
+	if wrongFlag > 0 || outsideAreas > 0 {
+		t.Errorf("%d frames were (or were not) placed against what the client said it can do; %d changed areas lay outside the video", wrongFlag, outsideAreas)
+	}
+	if placed {
+		t.Logf("the video is %dx%d at %d,%d of a %dx%d screen; %d areas came the ordinary way while it played", vw, vh, vx, vy, screenW, screenH, tilesDuringVideo)
+		if want := os.Getenv("DESKBRIDGE_TEST_PLACED"); want != fmt.Sprintf("%dx%d+%d+%d", vw, vh, vx, vy) {
+			t.Errorf("the video should cover %s", want)
+		}
+	} else if vw != screenW&^1 || vh != screenH&^1 || vx != 0 || vy != 0 {
+		t.Errorf("for a client that cannot place video it must cover the whole %dx%d screen, not %dx%d at %d,%d", screenW, screenH, vw, vh, vx, vy)
 	}
 	if unstamped > 0 || notKeyed > 0 {
 		t.Fatalf("%d frames had no capture time; the stream's first frame flagged wrongly: %d", unstamped, notKeyed)

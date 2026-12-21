@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"deskbridge/internal/proto"
+	"deskbridge/internal/recorder"
 )
 
 //go:embed pwgrab/deskbridge-pwgrab
@@ -71,6 +72,10 @@ const (
 	modeDesktopX11
 	modeDesktopWayland
 )
+
+// Frames the helper has delivered whole, and as only the parts that
+// changed: for the record.
+var wholeFrames, partFrames atomic.Int64
 
 type screen struct {
 	changes []change // how each of the last frames differs from the one before, oldest first
@@ -538,6 +543,7 @@ func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, n
 		var areas []proto.Rect
 		parts := int(binary.LittleEndian.Uint32(head[20:]))
 		if parts == 0 {
+			wholeFrames.Add(1)
 			if _, err := io.ReadFull(r, pix); err != nil {
 				break
 			}
@@ -545,7 +551,9 @@ func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, n
 			if !saidParts {
 				saidParts = true
 				log.Print("screen: the source says which parts of the picture change; only those are fetched")
+				recorder.Note("screen: the source says which parts of the picture change; only those are fetched")
 			}
+			partFrames.Add(1)
 			if parts > 32 || len(last) != len(pix) {
 				log.Print("screen: the helper sent part of a frame with no frame to add it to")
 				break
@@ -585,6 +593,7 @@ func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, n
 		last = pix
 		if frames.Add(1) == 1 {
 			log.Printf("screen: picture arriving, %dx%d", w, h)
+			recorder.Note("screen: picture arriving, %dx%d, %s", w, h, how)
 		}
 		if sized != nil {
 			sized(w, h)
@@ -594,6 +603,7 @@ func (s *screen) runHelper(mode int, how string, args []string, pass *os.File, n
 	close(done)
 	cmd.Process.Kill()
 	err = cmd.Wait()
+	recorder.Note("screen: the helper that reads the picture stopped after %d frames", frames.Load())
 	if frames.Load() == 0 && s.stillIn(mode) {
 		why := "it stopped without saying why"
 		if l := lastLine.Load(); l != nil {

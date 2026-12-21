@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"deskbridge/internal/proto"
+	"deskbridge/internal/recorder"
 )
 
 // monitor is one display's place on the desktop, in pixels. The main
@@ -95,6 +96,7 @@ type capturer struct {
 	// outside areas differs from the picture before.
 	areas      []proto.Rect
 	areasKnown bool
+	moves      []proto.Move // and what Windows said was moved within it in that frame, in order, before the rest changed
 
 	live     bool          // pix is wholly from them, so "nothing changed" can be trusted
 	fast     bool          // the last picture came from fast capture
@@ -235,6 +237,7 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 			if note := err.Error(); note != c.dupNote {
 				c.dupNote = note
 				log.Printf("capture: fast capture unavailable, using the standard method: %v", err)
+				recorder.Note("capture: fast capture unavailable, using the standard method: %v", err)
 			}
 		} else {
 			c.dups, c.seen, c.primed, c.partial = ds, make([]uint64, len(ds)), make([]bool, len(ds)), make([]bool, len(ds))
@@ -244,7 +247,7 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 			}
 		}
 	}
-	c.areas, c.areasKnown = c.areas[:0], false
+	c.areas, c.areasKnown, c.moves = c.areas[:0], false, c.moves[:0]
 	if c.dups != nil {
 		frame, lost, ready := false, false, true
 		allKnown := true
@@ -259,7 +262,7 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 			if !c.primed[i] {
 				wait = max(wait, 100)
 			}
-			result, areas, known := d.grab(&c.seen[i], c.pix, c.w, m.x-c.x, m.y-c.y, m.w, m.h, wait, c.partial[i])
+			result, areas, known, moves := d.grab(&c.seen[i], c.pix, c.w, m.x-c.x, m.y-c.y, m.w, m.h, wait, c.partial[i])
 			switch result {
 			case ddaFrame:
 				frame, c.primed[i], c.partial[i] = true, true, true
@@ -267,6 +270,13 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 				for _, a := range areas {
 					a.X, a.Y = a.X+m.x-c.x, a.Y+m.y-c.y
 					c.areas = append(c.areas, a)
+				}
+				for _, mv := range moves {
+					if mv.W == 0 { // one that could not be used: nor can those after it
+						break
+					}
+					mv.SX, mv.SY, mv.DX, mv.DY = mv.SX+m.x-c.x, mv.SY+m.y-c.y, mv.DX+m.x-c.x, mv.DY+m.y-c.y
+					c.moves = append(c.moves, mv)
 				}
 			case ddaSame:
 			default:
@@ -281,12 +291,16 @@ func (c *capturer) grab(fast bool, waitMs int) (same, ok bool) {
 		case lost:
 			// Normal when the desktop or display mode changes. Make new
 			// ones shortly, backing off if it keeps happening.
+			recorder.Note("capture: fast capture was lost (the desktop or display mode changed); making it anew")
 			c.dropDups()
 			c.dupDelay = min(max(c.dupDelay*2, 250*time.Millisecond), time.Minute)
 			c.dupRetry = now.Add(c.dupDelay)
 		case ready:
 			c.live, c.fast, c.dupDelay = true, true, 0
 			c.areasKnown = frame && allKnown
+			if !c.areasKnown {
+				c.moves = c.moves[:0]
+			}
 			return !frame, true
 		}
 		// Not every display has delivered a picture yet: use the standard

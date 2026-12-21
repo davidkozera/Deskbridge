@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,8 +23,11 @@ import (
 	"unsafe"
 
 	"deskbridge/internal/mf"
+	"deskbridge/internal/motion"
 	"deskbridge/internal/proto"
+	"deskbridge/internal/recorder"
 	"deskbridge/internal/relay"
+	"deskbridge/internal/tilecache"
 	"deskbridge/internal/update"
 	"deskbridge/internal/wake"
 	"deskbridge/internal/winclip"
@@ -279,12 +283,23 @@ type link struct {
 	clipSeq    atomic.Uint32          // this PC's clipboard, numbered, when it stopped being in control
 
 	peer *winclip.Peer // this connection's side of clipboard sharing; nil if unavailable
+
+	features atomic.Uint32 // what the server says it can do (the proto.Feat values)
+	record   chan []byte   // the server's record, when asked for (see record.go)
+
+	// Sleeping, for a connection behind another tab (see sleep.go).
+	behindAt  atomic.Int64 // when it was last in front, or was made (UnixNano)
+	sleepMu   sync.Mutex
+	wantSleep bool        // its server has been asked to stop sending
+	away      *putAway    // its picture, squeezed, once the server has stopped
+	asleep    atomic.Bool // away is set (for those who only want to know)
 }
 
 func newLink(id uintptr, c *proto.Conn, name string) *link {
 	l := &link{id: id, c: c, name: name, out: make(chan [2][]byte, 2048), bulk: make(chan [2][]byte, 2),
-		done: make(chan struct{}), updateResult: make(chan []byte, 1), directOffer: make(chan []byte, 1)}
+		done: make(chan struct{}), updateResult: make(chan []byte, 1), directOffer: make(chan []byte, 1), record: make(chan []byte, 1)}
 	l.heard.Store(time.Now().UnixNano())
+	l.behindAt.Store(time.Now().UnixNano())
 	l.cursor.Store(arrow)
 	l.inControl.Store(true)
 	if clip != nil {
@@ -434,6 +449,10 @@ func enableVisualStyles() {
 }
 
 func main() {
+	// Collect garbage sooner than Go's habit: the pictures held are large
+	// and long-lived, and waiting for as much again to pile up before
+	// tidying only makes the program look bigger than it is.
+	debug.SetGCPercent(50)
 	runtime.LockOSThread()
 	pSetDpiCtx.Call(^uintptr(3))
 	enableVisualStyles()
@@ -717,6 +736,8 @@ func buildPane() {
 	pShowWindow.Call(hUpdate, 0)
 	// Between them, always there: look now for a newer version.
 	hCheck = push("Check for updates", btnPlain, m, w, 28, idCheck)
+	// Above it: save the flight recorder to a file (see record.go).
+	hDiag = push("Save diagnostics", btnPlain, m, w, 28, idDiag)
 	hVersion = control("STATIC", "", 0, 0, m, y+204, w, versionLineH, 0)
 	statics[hVersion] = inkMuted
 	refreshVersionLine()
@@ -809,16 +830,18 @@ func layout() {
 	// button above it when there is one; the status text takes whatever
 	// height is left above them.
 	const m, w = paneMargin, paneWidth - 2*paneMargin
-	lowest := sc(statusTop + 24 + 28 + 8)
+	lowest := sc(statusTop + 24 + 28 + 8 + 28 + 6)
 	if updateOffered {
 		lowest += sc(32 + 18)
 	}
 	versionY := max(ch-sc(versionLineH+10), lowest)
 	checkY := versionY - sc(28+8)
 	pMoveWindow.Call(hCheck, uintptr(sc(m)), uintptr(checkY), uintptr(sc(w)), uintptr(sc(28)), 1)
-	statusEnd := checkY - sc(8)
+	diagY := checkY - sc(28+6)
+	pMoveWindow.Call(hDiag, uintptr(sc(m)), uintptr(diagY), uintptr(sc(w)), uintptr(sc(28)), 1)
+	statusEnd := diagY - sc(8)
 	if updateOffered {
-		statusEnd = checkY - sc(32+8)
+		statusEnd = diagY - sc(32+8)
 		pMoveWindow.Call(hUpdate, uintptr(sc(m)), uintptr(statusEnd), uintptr(sc(w)), uintptr(sc(32)), 1)
 		statusEnd -= sc(8)
 	}
@@ -866,9 +889,15 @@ func setStatus(s string) { setText(hStatus, s) }
 // connection that is not in front is asked for much less: a couple of
 // frames a second to keep its picture current, no sound and no video.
 func settingsPayload(o options, front bool) []byte {
-	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0}
+	b := []byte{byte(o.fps), byte(o.quality), 0, 0, 0, 0, 0, 0, 0, proto.CanMove | proto.CanCache}
 	if gpuEncode.Load() {
 		b[8] = 1 // experimental: keep video on the server's graphics card
+	}
+	if !gpuDraw.Load() {
+		// Video may cover just the part of the screen that is moving.
+		// (Not while the graphics card draws video itself: its window
+		// is laid over the whole picture.)
+		b[9] |= proto.CanPlaceVideo
 	}
 	if !front {
 		b[0] = backgroundFPS
@@ -982,6 +1011,7 @@ func saveSettings() {
 		"lipsync=" + strconv.Itoa(int(lipSync.Load())),
 		"gpudraw=" + b(gpuDraw.Load()),
 		"gpuencode=" + b(gpuEncode.Load()),
+		"sleeptabs=" + b(sleepTabs.Load()),
 		"baroffset=" + strconv.Itoa(barOffset*96/dpi),
 	}
 	if relayAddress != "" {
@@ -1065,6 +1095,8 @@ func loadSettings() {
 			gpuDraw.Store(v == "1")
 		case "gpuencode":
 			gpuEncode.Store(v == "1")
+		case "sleeptabs":
+			sleepTabs.Store(v != "0")
 		case "lipsync":
 			if n >= -200 && n <= 300 {
 				lipSync.Store(int32(n))
@@ -1195,6 +1227,8 @@ type videoSink struct {
 	dec       *mf.Decoder
 	codec     byte
 	w, h      int
+	x, y      int    // where on the picture the video goes (0,0 unless it covers only part)
+	unshown   int    // frames given to the decoder since it last produced a picture
 	gone      bool   // the connection has closed: decode nothing more
 	onCard    bool   // its pictures are being shown by the graphics card (see gpuview.go)
 	failed    bool   // ignore video until the server starts a new stream
@@ -1250,22 +1284,37 @@ func (v *videoSink) handle(p []byte) {
 	flags, codec := p[0], p[1]
 	w, h := int(binary.LittleEndian.Uint16(p[2:])), int(binary.LittleEndian.Uint16(p[4:]))
 	n := int(binary.LittleEndian.Uint16(p[6:]))
-	if len(p) < 8+8*n+1 {
+	// Video that covers only part of the picture says where it goes.
+	at, x, y := 8, 0, 0
+	if flags&4 != 0 {
+		if len(p) < 12 {
+			return
+		}
+		x, y, at = int(binary.LittleEndian.Uint16(p[8:])), int(binary.LittleEndian.Uint16(p[10:])), 12
+		if x&1 != 0 || y&1 != 0 {
+			return
+		}
+	}
+	if len(p) < at+8*n+1 {
 		return
+	}
+	if flags&2 != 0 {
+		v.recent = [3][]proto.Rect{} // areas of the stream before are no part of this one
 	}
 	if n > 0 {
 		areas := make([]proto.Rect, n)
 		for i := range areas {
-			q := p[8+8*i:]
+			q := p[at+8*i:]
 			areas[i] = proto.Rect{X: int(binary.LittleEndian.Uint16(q)), Y: int(binary.LittleEndian.Uint16(q[2:])),
 				W: int(binary.LittleEndian.Uint16(q[4:])), H: int(binary.LittleEndian.Uint16(q[6:]))}
 		}
 		v.recent[0], v.recent[1], v.recent[2] = areas, v.recent[0], v.recent[1]
 	}
-	frame := p[8+8*n:]
+	frame := p[at+8*n:]
 	if flags&2 != 0 {
 		v.failed = false // the server started a fresh stream: try again
 	}
+	v.x, v.y = x, y
 	if v.failed || w < 2 || h < 2 {
 		return
 	}
@@ -1276,7 +1325,8 @@ func (v *videoSink) handle(p []byte) {
 			v.fail(err)
 			return
 		}
-		v.dec, v.codec, v.w, v.h, v.announced = dec, codec, w, h, false
+		v.dec, v.codec, v.w, v.h, v.announced, v.unshown = dec, codec, w, h, false, 0
+		recorder.Note("tab %q: video decoder started: %s, %dx%d at %d,%d, on the graphics card: %v", v.l.name, dec.Name, w, h, x, y, dec.OnGPU())
 	}
 	var areas []proto.Rect
 	for _, a := range v.recent {
@@ -1285,7 +1335,7 @@ func (v *videoSink) handle(p []byte) {
 	if v.onCard {
 		// The frames the graphics card showed were not copied into the
 		// picture kept here. If this one has to be, all of it is.
-		areas = []proto.Rect{{X: 0, Y: 0, W: w, H: h}}
+		areas = []proto.Rect{{X: x, Y: y, W: w, H: h}}
 	}
 	v.dec.SetScreen(screenFor(v.l))
 	shown := false
@@ -1293,8 +1343,8 @@ func (v *videoSink) handle(p []byte) {
 		shown = true
 		l := v.l
 		l.fbMu.RLock()
-		if l.fb != nil && l.fbW >= w && l.fbH >= h {
-			proto.NV12RectsToBGRA(l.fb, l.fbW, y, uv, stride, w, h, areas)
+		if l.fb != nil && l.fbW >= v.x+w && l.fbH >= v.y+h {
+			proto.NV12RectsToBGRAAt(l.fb, l.fbW, y, uv, stride, w, h, v.x, v.y, areas)
 		}
 		l.fbMu.RUnlock()
 	})
@@ -1303,12 +1353,26 @@ func (v *videoSink) handle(p []byte) {
 			// The graphics card's decoder let us down. Fall back to the
 			// software decoder; that needs a stream that starts afresh.
 			gpuBroken.Store(true)
+			recorder.Note("repair: tab %q: decoding on the graphics card failed (%v); using the software decoder from now on", v.l.name, err)
 			v.failed = true
 			v.close()
 			v.restart()
 			return
 		}
+		recorder.Note("tab %q: video decoding failed: %v", v.l.name, err)
 		v.fail(err)
+		return
+	}
+	// A decoder that takes frame after frame and shows nothing has stuck
+	// (a few at the start of a stream are normal). Start again with a
+	// fresh stream from the server.
+	if shown || v.dec.Presented() {
+		v.unshown = 0
+	} else if v.unshown++; v.unshown >= 120 && v.restart != nil {
+		recorder.Note("repair: tab %q: the video decoder took %d frames and showed nothing; asked for a fresh stream", v.l.name, v.unshown)
+		v.failed = true
+		v.close()
+		v.restart()
 		return
 	}
 	// Shown by the graphics card itself, or copied out and drawn here?
@@ -1406,7 +1470,22 @@ func receiver(l *link) {
 	defer show.Close()
 	stamp, stamped := uint32(0), false // the capture time that came ahead of the next video frame
 	timedFrames := 0                   // how many frames since the last end-of-frame went to the presenter
-	tilesSince := false                // ordinary screen updates have arrived since the last end-of-frame
+	tilesSince := false                // ordinary screen updates have arrived, over the video's part of the picture, since the last end-of-frame
+	var videoPart proto.Rect           // the part of the picture the video last sent covers; empty before any has come
+	var kept tilecache.Store           // pieces of picture the server said to keep, for it to refer to (see internal/tilecache)
+	var missedAt time.Time             // when a piece referred to was last found missing
+	// draw queues one area of ordinary screen update. Video still waiting
+	// its turn goes under it, not over it, if the two overlap; where they
+	// do not, the video keeps its timing.
+	draw := func(r proto.Rect, enc byte, data []byte) {
+		if videoPart.W == 0 || motion.Touches(r, videoPart) {
+			show.Flush()
+			tilesSince = true
+		}
+		areasTotal.Add(1)
+		wg.Add(1)
+		jobs <- job{enc, data, r}
+	}
 	peer := l.peer
 	if peer != nil {
 		defer peer.Close()
@@ -1442,14 +1521,78 @@ func receiver(l *link) {
 			if len(p) < 9 {
 				return
 			}
-			r := proto.Rect{
-				X: int(binary.LittleEndian.Uint16(p[0:])), Y: int(binary.LittleEndian.Uint16(p[2:])),
-				W: int(binary.LittleEndian.Uint16(p[4:])), H: int(binary.LittleEndian.Uint16(p[6:])),
+			r, enc, data, _ := tilecache.ParseRect(p)
+			draw(r, enc, data)
+		case proto.MsgRectStore:
+			// An area to draw and to keep, for the server to refer to
+			// when the same pixels are wanted again.
+			r, enc, data, ok := kept.Stored(p)
+			if !ok {
+				return
 			}
-			show.Flush() // video still waiting its turn goes under this, not over it
-			tilesSince = true
-			wg.Add(1)
-			jobs <- job{p[8], p[9:], r}
+			draw(r, enc, data)
+		case proto.MsgRectUse:
+			// An area this PC was sent before and kept.
+			r, enc, data, ok := kept.Use(p)
+			if !ok {
+				// It should be here and is not. The picture cannot be
+				// trusted now: ask for all of it again (not more than
+				// once in a while, should that not cure it).
+				if time.Since(missedAt) > 5*time.Second {
+					missedAt = time.Now()
+					recorder.Note("repair: tab %q: a kept piece of picture was missing; asked for the whole picture again", l.name)
+					sendSurely(l, proto.MsgRefresh, nil)
+				}
+				continue
+			}
+			reusedTotal.Add(1)
+			draw(r, enc, data)
+		case proto.MsgCacheDrop:
+			kept.Drop(p)
+		case proto.MsgMove:
+			// Part of the picture belongs somewhere else in it now (the
+			// page was scrolled, a window dragged). Everything sent
+			// before must be in place first.
+			m, ok := proto.DecodeMove(p)
+			if !ok {
+				return
+			}
+			wg.Wait()
+			show.Flush()
+			l.fbMu.Lock()
+			if l.fb != nil {
+				proto.ApplyMove(l.fb, l.fbW, l.fbH, m)
+			}
+			l.fbMu.Unlock()
+			movesTotal.Add(1)
+		case proto.MsgFeatures:
+			if len(p) >= 1 {
+				l.features.Store(uint32(p[0]))
+			}
+		case proto.MsgRecord:
+			select {
+			case l.record <- p:
+			default:
+			}
+		case proto.MsgAsleep:
+			if len(p) < 1 {
+				continue
+			}
+			if p[0] == 0 {
+				recorder.Note("tab %q: its server is sending again", l.name)
+				continue
+			}
+			// The server has stopped sending and let its encoder go:
+			// the decoder and everything kept for it can go too, and
+			// the picture be put away (see sleep.go).
+			wg.Wait()
+			show.Flush()
+			video.mu.Lock()
+			video.close()
+			video.mu.Unlock()
+			kept.Drop(nil)
+			videoPart = proto.Rect{}
+			fellAsleep(l)
 		case proto.MsgPong:
 			l.pong.Store(true)
 		case proto.MsgControl:
@@ -1534,6 +1677,25 @@ func receiver(l *link) {
 			}
 		case proto.MsgVideo:
 			wg.Wait() // anything drawn before this frame must land first
+			videoTotal.Add(1)
+			if len(p) >= 12 {
+				// The part of the picture it covers: all of it, unless
+				// it says where it goes.
+				part := proto.Rect{W: 1 << 16, H: 1 << 16}
+				if p[0]&4 != 0 {
+					part = proto.Rect{X: int(binary.LittleEndian.Uint16(p[8:])), Y: int(binary.LittleEndian.Uint16(p[10:])),
+						W: int(binary.LittleEndian.Uint16(p[2:])), H: int(binary.LittleEndian.Uint16(p[4:]))}
+				}
+				if p[0]&2 != 0 && part != videoPart {
+					// A new stream for another part of the picture. Frames
+					// of the old one still waiting are shown now, so that
+					// the redrawing of what only they covered, which
+					// follows, lands on top of them.
+					show.Flush()
+				}
+				videoPart = part
+			}
+			queuedNow.Store(int32(show.Waiting()))
 			if stamped {
 				stamped = false
 				show.Add(stamp, p)
@@ -1552,6 +1714,7 @@ func receiver(l *link) {
 			// been looked at.
 			if timedFrames == 0 && cur.Load() == l { // only the connection in front is on show
 				framesShown.Add(1)
+				shownTotal.Add(1)
 				pPostMessage.Call(hView, wmRepaint, 0, 0)
 			}
 			// The server is back to ordinary screen updates, and this
@@ -1651,6 +1814,9 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 	case wmVideoShow:
 		videoOnCard(wParam, lParam != 0)
 		return 0
+	case wmRecord:
+		recordCollected()
+		return 0
 	case wmHome:
 		if homeShown() {
 			pInvalidateRect.Call(hView, 0, 0)
@@ -1721,6 +1887,8 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			startUpdate()
 		case id == idCheck && code == 0:
 			checkForUpdates()
+		case id == idDiag && code == 0:
+			saveDiagnostics()
 		case id == idMonitor && code == 1: // CBN_SELCHANGE
 			displayPicked()
 		case id == idToggle && code == 0:
@@ -1835,6 +2003,8 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			return 0
 		}
 		thumbsTick()
+		sleepTick()  // tabs that have been behind long enough go to sleep
+		recordTick() // the second's line in the flight recorder
 		if videoShown && cur.Load() == nil {
 			hideVideo() // its connection has gone
 		}

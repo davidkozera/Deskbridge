@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,8 +25,11 @@ import (
 	"unsafe"
 
 	"deskbridge/internal/guard"
+	"deskbridge/internal/motion"
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
+	"deskbridge/internal/recorder"
+	"deskbridge/internal/tilecache"
 	"deskbridge/internal/wake"
 	"deskbridge/internal/winclip"
 )
@@ -100,6 +104,11 @@ type session struct {
 	codecs      atomic.Uint32 // which video codecs the client can decode
 	restart     atomic.Bool   // the client asked for a fresh video stream
 	fastCapture atomic.Bool
+	can         atomic.Uint32  // what the client understands beyond the basics (the proto.Can values)
+	asleep      atomic.Bool    // the client asked not to be sent the screen for now (nobody is looking at its tab)
+	refresh     atomic.Bool    // the client asked for the whole picture again
+	beat        recorder.Stall // the screen loop says it is alive (see vitals.go)
+	tag         string         // what this connection is called in the record: c1, c2...
 	monitor     atomic.Int32   // which display to show; -1 for all of them
 	heard       atomic.Int64   // when anything last arrived from the client
 	pinged      atomic.Bool    // the client sends pings, so silence means it is gone
@@ -171,6 +180,9 @@ func main() {
 		}
 	}
 	flag.Parse()
+	// Collect garbage sooner than Go's habit, so that less memory is held
+	// between one tidying and the next.
+	debug.SetGCPercent(50)
 	runtime.LockOSThread()
 	pSetDpiCtx.Call(^uintptr(3)) // per-monitor v2: capture and inject in real pixels
 
@@ -313,6 +325,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		return
 	}
 	s := &session{c: proto.NewConn(tc), done: make(chan struct{}), remote: hostOf(remote), began: time.Now()}
+	s.tag = fmt.Sprintf("c%d", sessionCount.Add(1))
 	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 	s.fps.Store(int32(*flagFPS))
 	s.quality.Store(int32(*flagQuality))
@@ -324,10 +337,13 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	// whether it is in control before anything else is sent.
 	addSession(s)
 	log.Printf("%s: connected", remote)
+	s.note("connected")
+	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord})
 	s.c.Send(proto.MsgRelayInfo, true, relayInfo())
 	s.c.Send(proto.MsgWakeInfo, true, wake.Encode(wake.LocalAddresses()))
 
 	go videoLoop(s)
+	go watch(s)
 	if !*flagNoAudio {
 		go audioLoop(s)
 	}
@@ -337,6 +353,8 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	removeSession(s)
 	restoreResolutionsLater()
 	log.Printf("%s: disconnected", remote)
+	s.note("disconnected")
+	releaseMemory() // its pictures of the screen, tens of megabytes, go back to Windows now
 }
 
 // serveMaintenance answers a client that only wants to know this server's
@@ -566,7 +584,9 @@ func inputLoop(s *session, peer clipPeer) {
 		}
 		switch t {
 		case proto.MsgAck:
-			s.pending.Add(-1)
+			if s.pending.Load() > 0 { // (it is put back to none if acknowledgements go missing: see videoLoop)
+				s.pending.Add(-1)
+			}
 			s.link.Acked(time.Now())
 		case proto.MsgSettings:
 			if len(p) < 4 {
@@ -580,6 +600,11 @@ func inputLoop(s *session, peer clipPeer) {
 				s.fastCapture.Store(p[7] != 0)
 			}
 			s.gpuVideo.Store(len(p) >= 9 && p[8] != 0)
+			if len(p) >= 10 {
+				s.can.Store(uint32(p[9]))
+			} else {
+				s.can.Store(0)
+			}
 			if len(p) >= 7 {
 				s.videoOn.Store(p[5] != 0)
 				s.codecs.Store(uint32(p[6]))
@@ -630,6 +655,16 @@ func inputLoop(s *session, peer clipPeer) {
 			s.update.handle(s, t, p)
 		case proto.MsgVideoRestart:
 			s.restart.Store(true)
+			s.note("the client asked for a fresh video stream")
+		case proto.MsgSleep:
+			if len(p) >= 1 {
+				s.asleep.Store(p[0] != 0)
+			}
+		case proto.MsgRefresh:
+			s.refresh.Store(true)
+			s.note("the client asked for the whole picture again")
+		case proto.MsgRecordGet:
+			go sendRecord(s)
 		case proto.MsgMouseMove:
 			if len(p) < 4 {
 				continue
@@ -760,21 +795,84 @@ func videoLoop(s *session) {
 	s.c.Send(proto.MsgNotice, false, append([]byte{proto.NoticeCapture}, "Screen capture: standard."...))
 	sem := make(chan struct{}, runtime.NumCPU())
 	u16 := func(v int) []byte { return binary.LittleEndian.AppendUint16(nil, uint16(v)) }
+	// What the client has been told to keep, to be referred to instead of
+	// sent again (see internal/tilecache); nil for a client that keeps
+	// nothing. And the finder of scrolling (see proto.Scroll).
+	var cache *tilecache.Sender
+	var scroll proto.Scroll
+	waiting := func(tx, ty int) bool { _, is := owed[[2]int{tx, ty}]; return is }
+	signs := vitals{at: time.Now(), mode: "tiles"} // for the record (see vitals.go)
+	slept := false                                 // the client has been told this connection is asleep
+	var blockedSince time.Time                     // since when frames have been waiting for an acknowledgement
 
 	for !s.closed() {
+		s.beat.Beat()
 		// A client that pings and then falls silent has gone away (asleep,
 		// unplugged, off the network) without the connection noticing.
 		if s.pinged.Load() && time.Since(time.Unix(0, s.heard.Load())) > 15*time.Second {
 			log.Print("client stopped answering; closing the connection")
+			s.note("the client stopped answering; connection closed")
 			return
+		}
+		// Nobody is looking at this connection's tab: send nothing, and
+		// hold nothing. The screen capture, the encoder and the copy of
+		// the client's picture all go, and what the client was keeping is
+		// forgotten at both ends. When it wakes it gets the whole picture
+		// afresh.
+		if s.asleep.Load() {
+			if !slept {
+				slept = true
+				c.free()
+				prev, recheck = nil, false
+				clear(owed)
+				vid.dropEncoder()
+				tilecache.Forget(cache, s.c)
+				s.c.Send(proto.MsgAsleep, true, []byte{1})
+				s.note("asleep: screen capture and encoder let go")
+				releaseMemory()
+			}
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		if slept {
+			slept = false
+			s.c.Send(proto.MsgAsleep, false, []byte{0})
+			s.note("awake")
+		}
+		if s.refresh.Swap(false) {
+			// The client wants everything again, from nothing.
+			prev, recheck = nil, false
+			clear(owed)
+			s.restart.Store(true)
+			tilecache.Forget(cache, s.c)
+		}
+		if keeps := s.can.Load()&proto.CanCache != 0; keeps != (cache != nil) {
+			if keeps {
+				cache = tilecache.NewSender(tilecache.Room)
+			} else {
+				cache = nil
+			}
 		}
 		interval := time.Second / time.Duration(min(max(s.fps.Load(), 1), 120))
 		// Two frames on their way at once, or a few more when the round
 		// trip is long.
 		if s.pending.Load() >= s.link.Window(interval) {
+			// A client that is plainly still there (it is being heard
+			// from) and has acknowledged nothing for half a minute never
+			// will: wait no longer, or the picture would stand still for
+			// good.
+			if blockedSince.IsZero() {
+				blockedSince = time.Now()
+			} else if time.Since(blockedSince) > 30*time.Second && time.Since(time.Unix(0, s.heard.Load())) < 5*time.Second {
+				log.Printf("%s: no acknowledgement for 30 s from a client that is still there; carrying on without", s.remote)
+				s.note("repair: no acknowledgement for 30 s though the client is there; carried on without")
+				s.pending.Store(0)
+				blockedSince = time.Time{}
+			}
 			time.Sleep(2 * time.Millisecond)
 			continue
 		}
+		blockedSince = time.Time{}
 		start := time.Now()
 		quality := int(min(max(s.quality.Load(), 1), 100))
 		if start.Sub(toldLinkAt) >= 2*time.Second {
@@ -805,6 +903,7 @@ func videoLoop(s *session) {
 			same, ok = c.grab(s.fastCapture.Load(), int(min(interval, 40*time.Millisecond)/time.Millisecond))
 		}
 		captured := time.Now() // when this picture came off the screen
+		signs.grab += captured.Sub(start)
 		// Experimental: video made without the picture leaving the
 		// graphics card, for a client that asks (see gpuvideo.go).
 		vid.gpuDevice = c.gpuDevice(s.gpuVideo.Load() && s.videoOn.Load())
@@ -815,16 +914,19 @@ func videoLoop(s *session) {
 			if c.fast {
 				note = "Screen capture: fast."
 			}
+			s.note("%s", note)
 			s.c.Send(proto.MsgNotice, false, append([]byte{proto.NoticeCapture}, note...))
 		}
 		if !ok {
 			// On a secure desktop we cannot open (not running as the
 			// service), or mid display change.
+			s.note("the screen could not be captured (a secure desktop, or the displays are changing)")
 			time.Sleep(250 * time.Millisecond)
 			continue
 		}
 		if changed {
 			prev = nil
+			s.note("showing %d by %d at %d,%d", c.w, c.h, c.x, c.y)
 			s.regionX.Store(int32(c.x))
 			s.regionY.Store(int32(c.y))
 			s.regionW.Store(int32(c.w))
@@ -876,8 +978,27 @@ func videoLoop(s *session) {
 			}
 		}
 
+		// prev is exactly what the client is showing when nothing is
+		// waiting to be sent and video has drawn nothing: only then can
+		// part of the picture be moved at both ends alike.
+		exact := prev != nil && !recheck && len(owed) == 0 && !vid.pol.Active && len(vid.touched) == 0
+		canMove := s.can.Load()&proto.CanMove != 0
+		var moves []proto.Move
 		var rects []proto.Rect
+		comparing := time.Now()
 		if !same || prev == nil || recheck {
+			// What Windows said was moved (a window dragged) is moved in
+			// the copy of the client's picture, and the client told to do
+			// the same; the comparison that follows then finds only what
+			// is really new.
+			if exact && canMove && c.areasKnown && !same {
+				for _, m := range c.moves {
+					if !proto.ApplyMove(prev, c.w, c.h, m) {
+						break
+					}
+					moves = append(moves, m)
+				}
+			}
 			// Fast capture already knows when nothing changed; otherwise
 			// compare with the last frame sent.
 			if c.areasKnown && !same && !recheck && prev != nil {
@@ -887,29 +1008,54 @@ func videoLoop(s *session) {
 				rects = proto.DirtyRects(c.pix, prev, c.w, c.h, 64)
 			}
 			recheck = false
-		}
-		// How much changed, leaving out what is only waiting its turn to
-		// be sent: that is not motion.
-		area := 0
-		for _, r := range rects {
-			for x := r.X; x < r.X+r.W; x += tile {
-				if _, waiting := owed[[2]int{x / tile, r.Y / tile}]; !waiting {
-					area += min(tile, r.X+r.W-x) * r.H
+			// A large change may be scrolling, which Windows seldom
+			// reports as a move: look for it (see proto.Scroll).
+			if exact && canMove && len(moves) == 0 && motion.Area(rects) >= scrollWorth {
+				if m, found := scroll.Find(c.pix, prev, c.w, c.h, rects); found && proto.ApplyMove(prev, c.w, c.h, m) {
+					moves = append(moves, m)
+					rects = proto.DirtyRectsIn(c.pix, prev, c.w, c.h, 64, append(rects, m.To()))
 				}
 			}
 		}
-		switch vid.decide(area, c.w, c.h, prev == nil, interval, quality) {
-		case leaveVideo:
+		signs.compare += time.Since(comparing)
+		how := vid.decide(rects, waiting, c.w, c.h, prev == nil, interval, quality)
+		if how == leaveVideo {
 			for t := range vid.touched {
 				owed[t] = struct{}{}
 			}
 			vid.markForRedraw(prev, c.w) // the next pass redraws, crisply, what video drew
 			recheck = true               // even if the screen itself does not change again
+			signs.mode = "tiles"
 			continue
-		case useVideo:
-			clear(owed) // video draws the whole picture
-			if len(rects) > 0 {
-				sent, err := vid.send(c.pix, c.w, rects, captured)
+		}
+		// One frame for the client is made of, in this order: what to
+		// move, the video's picture (if video is on and its part of the
+		// screen changed), and the areas that changed anywhere else.
+		before := s.c.Sent()
+		var firstWrite time.Time // when the first of it began to be written: for measuring the link (see internal/pace)
+		sentAny := false
+		for _, m := range moves {
+			if firstWrite.IsZero() {
+				firstWrite = time.Now()
+			}
+			if s.c.Send(proto.MsgMove, false, m.Encode()) != nil {
+				return
+			}
+			sentAny = true
+		}
+		signs.moves += len(moves)
+		if how == useVideo {
+			part := vid.key.part()
+			signs.mode = fmt.Sprintf("video %dx%d at %d,%d", part.W, part.H, part.X, part.Y)
+			if vid.redrawOutside(prev, c.w) {
+				recheck = true // what the last encoder drew outside this one's part
+			}
+			var inside []proto.Rect
+			inside, rects = motion.Split(rects, part)
+			if len(inside) > 0 {
+				encoding := time.Now()
+				sent, err := vid.send(c.pix, c.w, inside, captured)
+				signs.encode += time.Since(encoding)
 				if err != nil {
 					if s.closed() {
 						return
@@ -917,37 +1063,25 @@ func videoLoop(s *session) {
 					prev = nil
 					continue
 				}
-				copy(prev, c.pix)
-				if sent {
-					s.link.Sent(vid.wroteAt, vid.wroteBytes)
-					s.pending.Add(1)
-					if s.c.Send(proto.MsgFrameEnd, true) != nil {
-						return
+				for _, r := range inside {
+					for y := r.Y; y < r.Y+r.H; y++ {
+						o := (y*c.w + r.X) * 4
+						copy(prev[o:o+r.W*4], c.pix[o:o+r.W*4])
 					}
 				}
+				if sent {
+					if firstWrite.IsZero() {
+						firstWrite = vid.wroteAt
+					}
+					sentAny = true
+					signs.videoFrames++
+				}
 			}
-			// Video keeps time with what is playing on the screen. Fast
-			// capture hands over each picture as Windows presents it, so
-			// rest for most of a frame's time counted from this picture,
-			// then wait for the next one to be presented: frames are then
-			// taken in step with the video's own, where a fixed timer
-			// drifts against them and so repeats one now and then and
-			// skips another.
-			pause := interval - time.Since(start)
-			if c.fast && !same {
-				pause = interval*85/100 - time.Since(captured)
-			}
-			if pause > 0 {
-				time.Sleep(pause)
-			}
-			continue
+		} else {
+			signs.mode = "tiles"
 		}
 		clear(owed)
 		if len(rects) > 0 {
-			type enc struct {
-				kind byte
-				data []byte
-			}
 			// On a slow link a large change goes in pieces, each small
 			// enough to cross in about a tenth of a second, top of the
 			// screen first. The rest stays marked as changed and follows in
@@ -965,27 +1099,26 @@ func videoLoop(s *session) {
 				rects = rects[:n]
 			}
 			tileQuality := s.link.Quality(quality)
-			out := make([]enc, len(rects))
-			var wg sync.WaitGroup
-			for i, r := range rects {
-				wg.Add(1)
-				sem <- struct{}{}
-				go func() {
-					defer func() { <-sem; wg.Done() }()
-					out[i].kind, out[i].data = proto.EncodeRect(c.pix, c.w, r, tileQuality)
-				}()
-			}
-			wg.Wait()
-			size, pixels := 0, 0
+			// Encoded several at a time; what the client already holds is
+			// not encoded at all.
+			encoding := time.Now()
+			out := tilecache.Prepare(cache, c.pix, c.w, rects, tileQuality, sem)
+			signs.encode += time.Since(encoding)
+			size, encoded, pixels := 0, 0, 0
 			for i, r := range rects {
 				if budget > 0 && i > 0 && int64(size) >= budget*5/4 {
 					rects, out = rects[:i], out[:i] // the guess was too low
 					break
 				}
-				size += len(out[i].data)
-				pixels += r.W * r.H
+				size += out[i].Size()
+				if !out[i].Held() {
+					encoded += len(out[i].Data)
+					pixels += r.W * r.H
+				}
 			}
-			perPixel = min(max(perPixel+0.3*(float64(size)/float64(max(pixels, 1))-perPixel), 0.005), 3)
+			if pixels > 0 {
+				perPixel = min(max(perPixel+0.3*(float64(encoded)/float64(pixels)-perPixel), 0.005), 3)
+			}
 			if prev == nil {
 				// All of it counts as sent, then what was held back is
 				// marked as still to send.
@@ -1012,29 +1145,58 @@ func videoLoop(s *session) {
 				}
 				recheck = true // even if the screen itself does not change again
 			}
-			wrote, before := time.Now(), s.c.Sent()
+			if firstWrite.IsZero() {
+				firstWrite = time.Now()
+			}
 			for i, r := range rects {
-				hdr := make([]byte, 9)
-				binary.LittleEndian.PutUint16(hdr[0:], uint16(r.X))
-				binary.LittleEndian.PutUint16(hdr[2:], uint16(r.Y))
-				binary.LittleEndian.PutUint16(hdr[4:], uint16(r.W))
-				binary.LittleEndian.PutUint16(hdr[6:], uint16(r.H))
-				hdr[8] = out[i].kind
-				if s.c.Send(proto.MsgRect, false, hdr, out[i].data) != nil {
+				if tilecache.Send(cache, s.c, r, out[i]) != nil {
 					return
 				}
+				if out[i].Held() {
+					signs.held++
+				}
 			}
-			s.link.Sent(wrote, s.c.Sent()-before)
+			signs.rects += len(rects)
+			signs.tileFrames++
+			sentAny = true
+		}
+		if sentAny {
+			s.link.Sent(firstWrite, s.c.Sent()-before)
 			s.pending.Add(1)
 			if s.c.Send(proto.MsgFrameEnd, true) != nil {
 				return
 			}
 		}
-		if d := interval - time.Since(start); d > 0 {
-			time.Sleep(d)
+		now := time.Now()
+		signs.worst = max(signs.worst, now.Sub(start))
+		if now.Sub(signs.at) >= time.Second {
+			extra := ""
+			if cache != nil {
+				bytes, pieces := cache.Used()
+				extra = fmt.Sprintf("client keeps %d KB in %d pieces, %d reused so far saving %d KB", bytes>>10, pieces, cache.Hits, cache.Saved>>10)
+			}
+			signs.line(s, now, c.w, c.h, extra)
+		}
+		pause := interval - time.Since(start)
+		if how == useVideo && c.fast && !same {
+			// Video keeps time with what is playing on the screen. Fast
+			// capture hands over each picture as Windows presents it, so
+			// rest for most of a frame's time counted from this picture,
+			// then wait for the next one to be presented: frames are then
+			// taken in step with the video's own, where a fixed timer
+			// drifts against them and so repeats one now and then and
+			// skips another.
+			pause = interval*85/100 - time.Since(captured)
+		}
+		if pause > 0 {
+			time.Sleep(pause)
 		}
 	}
 }
+
+// scrollWorth is how many pixels must have changed before scrolling is
+// looked for: below it, sending the change costs less than looking.
+const scrollWorth = 150000
 
 // ---------- audio (WASAPI loopback) ----------
 
