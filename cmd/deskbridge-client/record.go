@@ -91,6 +91,9 @@ func recordTick() {
 			route = "internet, relay"
 		}
 		front = fmt.Sprintf("front %q %dx%d (%s, %d kbit/s, %d ms)", l.name, w, h, route, l.linkKbit.Load(), l.linkMs.Load())
+		if n := l.ahead.Counts(); n.Learned > 0 {
+			front += fmt.Sprintf(" [scrolling: learned %d times, shown ahead %d times, %d borne out, %d taken back]", n.Learned, n.Guessed, n.Settled, n.Undone)
+		}
 		if l.road != nil {
 			sent, lost, trip, _ := l.road.Read()
 			front += fmt.Sprintf(" [direct path: %d packets sent, %d lost so far, round trip %d ms]", sent, lost, trip.Milliseconds())

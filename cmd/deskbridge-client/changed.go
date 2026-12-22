@@ -73,6 +73,7 @@ func repaintChanged(h uintptr) {
 	if r.W <= 0 || r.H <= 0 {
 		return // nothing the view shows has changed
 	}
+	r = aheadWiden(l, r) // (scrolling shown ahead draws things moved: see scrollahead.go)
 	// Where that part of the picture falls in the window, and a little
 	// more all round: scaling blends each pixel with its neighbours, so
 	// a change reaches slightly past its own edges.

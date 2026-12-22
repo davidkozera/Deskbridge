@@ -6,6 +6,7 @@
 package main
 
 import (
+	"deskbridge/internal/ahead"
 	"deskbridge/internal/wic"
 	"encoding/binary"
 	"encoding/hex"
@@ -294,6 +295,7 @@ type link struct {
 	dirtyMu     sync.Mutex
 	dirty       proto.Rect
 	dirtyAll    bool
+	ahead       ahead.Scroller               // scrolling shown before the server has answered (see scrollahead.go)
 	frameMicros atomic.Int64                 // how long a video frame takes to decode and draw here, smoothed, in microseconds
 	keepUpSent  int32                        // UI thread: the limit on frames a second last sent to the server (see keepUpTick)
 	road        *direct.Stats                // on a direct connection, how its packets are faring
@@ -1036,6 +1038,7 @@ func saveSettings() {
 		"gpuencode=" + b(gpuEncode.Load()),
 		"sleeptabs=" + b(sleepTabs.Load()),
 		"rawsound=" + b(rawSound.Load()),
+		"scrollahead=" + strconv.Itoa(int(scrollAhead.Load())),
 		"baroffset=" + strconv.Itoa(barOffset*96/dpi),
 	}
 	if relayAddress != "" {
@@ -1123,6 +1126,10 @@ func loadSettings() {
 			sleepTabs.Store(v != "0")
 		case "rawsound":
 			rawSound.Store(v == "1")
+		case "scrollahead":
+			if n >= 0 && n <= 2 {
+				scrollAhead.Store(int32(n))
+			}
 		case "lipsync":
 			if n >= -200 && n <= 300 {
 				lipSync.Store(int32(n))
@@ -1528,6 +1535,9 @@ func receiver(l *link) {
 			tilesSince = true
 		}
 		l.touch(r)
+		if l.ahead.Drew(r) {
+			aheadTouch(l) // the answer to a guess is coming as picture: show the picture
+		}
 		areasTotal.Add(1)
 		wg.Add(1)
 		jobs <- job{enc, data, r, done}
@@ -1562,6 +1572,7 @@ func receiver(l *link) {
 				l.fb, l.fbW, l.fbH = make([]byte, w*h*4), w, h
 			}
 			l.fbMu.Unlock()
+			l.ahead.Reset()
 			l.touchAll()
 			pPostMessage.Call(hMain, wmRemoteSize, l.id, 0)
 		case proto.MsgRect:
@@ -1612,6 +1623,9 @@ func receiver(l *link) {
 			}
 			l.fbMu.Unlock()
 			l.touch(m.To())
+			if l.ahead.Moved(m, time.Now()) {
+				aheadTouch(l) // some of what was shown ahead is picture now
+			}
 			movesTotal.Add(1)
 		case proto.MsgPreview:
 			// A small, soft picture of the whole screen, ahead of the
@@ -1630,6 +1644,7 @@ func receiver(l *link) {
 				recorder.Note("tab %q: a preview could not be shown: %v", l.name, err)
 			} else {
 				recorder.Note("tab %q: a preview (%d KB) shown ahead of the whole picture", l.name, len(p)>>10)
+				l.ahead.Reset()
 				l.touchAll()
 				if cur.Load() == l {
 					pPostMessage.Call(hView, wmRepaint, 0, 0)
@@ -1675,6 +1690,7 @@ func receiver(l *link) {
 			video.mu.Unlock()
 			kept.Drop(nil)
 			videoPart = proto.Rect{}
+			l.ahead.Reset()
 			fellAsleep(l)
 		case proto.MsgPong:
 			l.pong.Store(true)
@@ -1778,6 +1794,9 @@ func receiver(l *link) {
 					show.Flush()
 				}
 				videoPart = part
+				if l.ahead.Covered(part) {
+					aheadTouch(l)
+				}
 			}
 			queuedNow.Store(int32(show.Waiting()))
 			if stamped {
@@ -1793,6 +1812,7 @@ func receiver(l *link) {
 			proto.Release(p)
 		case proto.MsgFrameEnd:
 			wg.Wait()
+			l.ahead.FrameEnd()
 			l.frames.Add(1)
 			// A frame the presenter has is counted and put on the screen
 			// by it, at its time. It is acknowledged now all the same:
@@ -2293,9 +2313,15 @@ func viewProc(h, message, wParam, lParam uintptr) uintptr {
 			barPointer(int(int16(lParam)), int(int16(lParam>>16)))
 		}
 		if x, y, ok := remotePoint(lParam); ok {
+			pointerX, pointerY = x, y
 			queue(proto.MsgMouseMove, xy(x, y))
 		}
 		return 0
+	case 0x0113: // WM_TIMER
+		if wParam == timerAhead {
+			aheadTick()
+			return 0
+		}
 	case wmLButtonDown:
 		return button(0, true)
 	case wmLButtonUp:
@@ -2323,6 +2349,9 @@ func viewProc(h, message, wParam, lParam uintptr) uintptr {
 			p = append(p, 0)
 		}
 		queue(proto.MsgWheel, p)
+		if message == wmMouseWheel {
+			aheadWheel(int(int16(wParam >> 16))) // shown at once, where it can be (see scrollahead.go)
+		}
 		return 0
 	case wmSetCursor:
 		if l := cur.Load(); lParam&0xFFFF == 1 && l != nil { // HTCLIENT
@@ -2407,9 +2436,13 @@ func paint(h uintptr) {
 		pSetStretchBltMode.Call(hdc, 4) // HALFTONE: smooth scaling
 		pSetBrushOrgEx.Call(hdc, 0, 0, 0)
 	}
-	pStretchDIBits.Call(hdc, uintptr(dx), uintptr(dy), uintptr(dw), uintptr(dh),
-		0, 0, uintptr(fbW), uintptr(fbH),
-		uintptr(unsafe.Pointer(&fb[0])), uintptr(unsafe.Pointer(&bi)), 0, 0x00CC0020)
+	// (With scrolling shown ahead of the remote PC's answer, the part of
+	// the picture that scrolls is drawn moved: see scrollahead.go.)
+	if !paintAhead(hdc, l, fb, fbW, fbH, dx, dy, dw, dh, &bi) {
+		pStretchDIBits.Call(hdc, uintptr(dx), uintptr(dy), uintptr(dw), uintptr(dh),
+			0, 0, uintptr(fbW), uintptr(fbH),
+			uintptr(unsafe.Pointer(&fb[0])), uintptr(unsafe.Pointer(&bi)), 0, 0x00CC0020)
+	}
 	// While another PC is in control, the picture alone does not show
 	// where its pointer is: draw it.
 	if at := l.pointer.Load(); !l.inControl.Load() && at>>32&1 != 0 {

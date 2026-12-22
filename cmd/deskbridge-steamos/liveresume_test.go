@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/tls"
+	"deskbridge/internal/ahead"
 	"encoding/binary"
 	"net"
 	"os"
@@ -34,6 +35,21 @@ type standIn struct {
 	previewAt int // how many areas had been drawn when the first came (-1: none has)
 	previewKB int
 	in        chan liveMsg // what arrives, read by a goroutine of its own
+
+	// For TestLiveFocus: a link of so many bits a second is played (each
+	// frame is acknowledged only when it would have arrived), and where
+	// each frame's areas lie is kept.
+	slow       float64
+	frameBytes int
+	now        []proto.Rect   // the areas of the frame arriving
+	log        [][]proto.Rect // the areas of each frame that had any, while logging
+	logAt      []time.Time
+	logging    bool
+	record     string
+
+	// For TestLiveAhead: told of moves and areas as a client's is.
+	ahead     *ahead.Scroller
+	moveAreas map[proto.Rect]int // the parts of the screen the moves covered, and how often
 }
 
 type liveMsg struct {
@@ -78,6 +94,10 @@ func (s *standIn) draw(r proto.Rect, enc byte, data []byte) {
 		s.t.Fatalf("drawing %v: %v", r, err)
 	}
 	s.areas++
+	s.now = append(s.now, r)
+	if s.ahead != nil {
+		s.ahead.Drew(r)
+	}
 }
 
 // pump handles what arrives until done says so or the time is up. With
@@ -100,7 +120,10 @@ func (s *standIn) pump(limit time.Duration, stopAfter int, done func() bool) {
 			s.t.Fatal("the connection ended:", m.err)
 		}
 		typ, p := m.typ, m.p
+		s.frameBytes += len(p) + 5
 		switch typ {
+		case proto.MsgRecord:
+			s.record = string(p)
 		case proto.MsgSize:
 			s.w, s.h = int(binary.LittleEndian.Uint32(p)), int(binary.LittleEndian.Uint32(p[4:]))
 			if len(s.fb) != s.w*s.h*4 {
@@ -125,9 +148,26 @@ func (s *standIn) pump(limit time.Duration, stopAfter int, done func() bool) {
 			if !proto.ApplyMove(s.fb, s.w, s.h, m) {
 				s.t.Fatalf("a move that cannot be carried out: %+v", m)
 			}
+			if s.ahead != nil {
+				s.ahead.Moved(m, time.Now())
+				if s.moveAreas == nil {
+					s.moveAreas = map[proto.Rect]int{}
+				}
+				s.moveAreas[proto.Rect{X: m.SX, Y: min(m.SY, m.DY), W: m.W, H: m.H + max(m.SY-m.DY, m.DY-m.SY)}]++
+			}
 		case proto.MsgFrameEnd:
 			s.frames++
+			if s.slow > 0 {
+				time.Sleep(time.Duration(float64(s.frameBytes) * 8 / s.slow * float64(time.Second)))
+			}
 			s.lastFrame = time.Now()
+			if s.logging && len(s.now) > 0 {
+				s.log, s.logAt = append(s.log, s.now), append(s.logAt, s.lastFrame)
+			}
+			s.now, s.frameBytes = nil, 0
+			if s.ahead != nil {
+				s.ahead.FrameEnd()
+			}
 			s.c.Send(proto.MsgAck, true)
 		case proto.MsgSession:
 			copy(s.token[:], p)
