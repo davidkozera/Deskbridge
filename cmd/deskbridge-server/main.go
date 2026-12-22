@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/tls"
+	"deskbridge/internal/focus"
 	"deskbridge/internal/wic"
 	"encoding/binary"
 	"flag"
@@ -141,6 +142,7 @@ type session struct {
 	device                             atomic.Pointer[string] // the display it is shown; "" for all displays
 
 	// What it is holding down, so it can be let go if control moves on.
+	focus        focus.Tracker // where the client's person is looking: sent first (see internal/focus)
 	heldMu       sync.Mutex
 	heldKeys     map[uint32]keybdInput
 	heldButtons  uint32
@@ -723,6 +725,7 @@ func inputLoop(s *session, peer clipPeer) {
 				continue
 			}
 			lastX, lastY = int(binary.LittleEndian.Uint16(p)), int(binary.LittleEndian.Uint16(p[2:]))
+			s.focus.Pointer(lastX, lastY, time.Now())
 			// Moving the pointer does not take control: a client that is
 			// only looking must not pull it away from the one working.
 			if inControl(s) {
@@ -748,6 +751,9 @@ func inputLoop(s *session, peer clipPeer) {
 				continue // the release of a press made before control moved on
 			}
 			s.acted()
+			if down == 1 {
+				s.focus.Click(lastX, lastY, time.Now())
+			}
 			s.buttonChange(p[0], down == 1, lastX, lastY)
 			sendMouse(s, lastX, lastY, buttonFlags[p[0]][down], buttonData(p[0]))
 		case proto.MsgWheel:
@@ -792,6 +798,7 @@ func inputLoop(s *session, peer clipPeer) {
 				release := in
 				release.flags |= 0x0002
 				s.keyDown(id, release)
+				s.focus.Key(time.Now())
 			}
 			pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 		}
@@ -1135,6 +1142,15 @@ func videoLoop(s *session) {
 			}
 		}
 		signs.compare += time.Since(comparing)
+		// Where the client's person is looking, for sending that first on
+		// a slow link (see internal/focus): where Windows says the typing
+		// caret is, or else the small change that follows a key press.
+		if s.link.Limited() {
+			if x, y, ok := caretAt(s); ok {
+				s.focus.Caret(x, y, comparing)
+			}
+		}
+		s.focus.Changed(rects, comparing)
 		how := vid.decide(rects, waiting, c.w, c.h, prev == nil, interval, quality)
 		if how == leaveVideo {
 			for t := range vid.touched {
@@ -1201,13 +1217,20 @@ func videoLoop(s *session) {
 		clear(owed)
 		if len(rects) > 0 {
 			// On a slow link a large change goes in pieces, each small
-			// enough to cross in about a tenth of a second, top of the
-			// screen first. The rest stays marked as changed and follows in
+			// enough to cross in about a tenth of a second, what is being
+			// looked at first. The rest stays marked as changed and follows in
 			// the next frames, so the picture keeps moving and the pointer
 			// and keyboard stay responsive, where one huge frame would
 			// hold everything up until it had arrived.
+			// The pieces go in order of nearness to where the client's
+			// person is looking (the pointer, the typing), and what is
+			// near goes at the quality asked for whatever the link.
 			all := rects
 			budget := s.link.Budget()
+			near := 0
+			if budget > 0 {
+				near = focus.Order(all, s.focus.Places(time.Now()))
+			}
 			if budget > 0 {
 				n, guess := 0, 0.0
 				for n < len(rects) && (n == 0 || guess < float64(budget)) {
@@ -1236,14 +1259,25 @@ func videoLoop(s *session) {
 					s.note("a preview first: %d KB at 1/%d size, ahead of the whole picture", len(small)>>10, scale)
 				}
 			}
-			tileQuality := s.link.Quality(quality)
+			tileQuality, bestQuality := s.link.Quality(quality), quality
 			if s.can.Load()&proto.CanZstd != 0 {
 				tileQuality |= proto.WithZstd // text and flat areas the quicker, smaller way
+				bestQuality |= proto.WithZstd
 			}
 			// Encoded several at a time; what the client already holds is
 			// not encoded at all.
 			encoding := time.Now()
-			out := tilecache.Prepare(cache, c.pix, c.w, rects, tileQuality, sem)
+			var out []tilecache.Out
+			if near = min(near, len(rects)); near > 0 && bestQuality != tileQuality {
+				out = append(tilecache.Prepare(cache, c.pix, c.w, rects[:near], bestQuality, sem),
+					tilecache.Prepare(cache, c.pix, c.w, rects[near:], tileQuality, sem)...)
+				signs.sharp += near
+			} else {
+				out = tilecache.Prepare(cache, c.pix, c.w, rects, tileQuality, sem)
+			}
+			if near > 0 && len(rects) < len(all) {
+				signs.first++ // a frame in which what is being looked at went ahead of the rest
+			}
 			signs.encode += time.Since(encoding)
 			size, encoded, pixels := 0, 0, 0
 			for i, r := range rects {

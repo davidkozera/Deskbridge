@@ -50,6 +50,7 @@ type vitals struct {
 	sentAt                   int64
 	tileFrames, videoFrames  int
 	rects, held, moves       int
+	first, sharp             int // frames in which what is looked at went first; areas sent at their best for being near it
 	grab, compare, encode    time.Duration
 	worst                    time.Duration // the longest one turn of the loop took
 	quiet                    int           // lines skipped because nothing happened
@@ -73,6 +74,9 @@ func (v *vitals) line(s *session, now time.Time, w, h int, extra string) {
 			s.pending.Load(), int(rate/1000), trip.Milliseconds(), recorder.Memory())
 		if extra != "" {
 			text += "; " + extra
+		}
+		if v.first+v.sharp > 0 {
+			text += fmt.Sprintf("; what is being looked at went first in %d frames, %d areas near it at full quality", v.first, v.sharp)
 		}
 		s.note("%s", text)
 		v.quiet = 0

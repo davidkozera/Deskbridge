@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"deskbridge/internal/focus"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -86,6 +87,7 @@ type session struct {
 	audioOn atomic.Bool
 
 	heldMu  sync.Mutex
+	focus   focus.Tracker // where the client's person is looking: sent first (see internal/focus)
 	keys    map[int]bool
 	buttons map[int]bool
 	x, y    int
@@ -421,10 +423,14 @@ func (s *session) inputLoop() {
 		case proto.MsgRecordGet:
 			go s.c.Send(proto.MsgRecord, true, []byte(strings.ToValidUTF8(recordText(), "?")))
 		case proto.MsgMouseMove:
-			if len(p) < 4 || in == nil {
+			if len(p) < 4 {
 				continue
 			}
 			x, y := int(binary.LittleEndian.Uint16(p)), int(binary.LittleEndian.Uint16(p[2:]))
+			s.focus.Pointer(x, y, time.Now())
+			if in == nil {
+				continue
+			}
 			s.heldMu.Lock()
 			s.x, s.y = x, y
 			dragging := len(s.buttons) > 0
@@ -448,6 +454,9 @@ func (s *session) inputLoop() {
 			}
 			s.heldMu.Unlock()
 			in.button(b, down, x, y)
+			if down {
+				s.focus.Click(x, y, time.Now())
+			}
 			acted()
 		case proto.MsgWheel:
 			if len(p) < 3 || in == nil {
@@ -472,6 +481,9 @@ func (s *session) inputLoop() {
 			}
 			s.heldMu.Unlock()
 			in.key(code, down)
+			if down {
+				s.focus.Key(time.Now())
+			}
 			acted()
 		case proto.MsgAction:
 			if len(p) < 1 {
@@ -765,6 +777,7 @@ func (s *session) videoLoop() {
 			}
 		}
 		signs.compare += time.Since(turn)
+		s.focus.Changed(all, turn) // (the small change after a key press is where the typing is)
 		fetched, cleanAt = false, 0
 		more = false
 		wroteMoves, beforeMoves := time.Now(), s.c.Sent()
@@ -831,8 +844,15 @@ func (s *session) videoLoop() {
 		}
 		// On a slow connection a large change goes in pieces (see the
 		// Windows server's videoLoop, which this follows).
-		rects := all
+		// The pieces go in order of nearness to where the client's person
+		// is looking (the pointer, the typing), and what is near goes at
+		// the quality asked for whatever the link: see internal/focus.
 		budget := s.link.Budget()
+		near := 0
+		if budget > 0 {
+			near = focus.Order(all, s.focus.Places(time.Now()))
+		}
+		rects := all
 		if budget > 0 {
 			n, guess := 0, 0.0
 			for n < len(rects) && (n == 0 || guess < float64(budget)) {
@@ -860,14 +880,26 @@ func (s *session) videoLoop() {
 				s.note("a preview first: %d KB at 1/%d size, ahead of the whole picture", len(small)>>10, scale)
 			}
 		}
-		quality := s.link.Quality(int(min(max(s.quality.Load(), 1), 100)))
+		asked := int(min(max(s.quality.Load(), 1), 100))
+		quality := s.link.Quality(asked)
 		if s.can.Load()&proto.CanZstd != 0 {
 			quality |= proto.WithZstd // text and flat areas the quicker, smaller way
+			asked |= proto.WithZstd
 		}
 		// Encoded several at a time; what the client already holds is not
 		// encoded at all.
 		encoding := time.Now()
-		out := tilecache.Prepare(cache, f.pix, f.w, rects, quality, sem)
+		var out []tilecache.Out
+		if near = min(near, len(rects)); near > 0 && asked != quality {
+			out = append(tilecache.Prepare(cache, f.pix, f.w, rects[:near], asked, sem),
+				tilecache.Prepare(cache, f.pix, f.w, rects[near:], quality, sem)...)
+			signs.sharp += near
+		} else {
+			out = tilecache.Prepare(cache, f.pix, f.w, rects, quality, sem)
+		}
+		if near > 0 && len(rects) < len(all) {
+			signs.first++ // a frame in which what is being looked at went ahead of the rest
+		}
 		signs.encode += time.Since(encoding)
 		size, encoded, pixels := 0, 0, 0
 		for i, r := range rects {
@@ -940,6 +972,7 @@ type vitals struct {
 	whole, part             int64
 	tileFrames, videoFrames int
 	rects, held, moves      int
+	first, sharp            int // frames in which what is looked at went first; areas sent at their best for being near it
 	compare, encode         time.Duration
 	quiet                   int
 }
@@ -960,6 +993,9 @@ func (v *vitals) line(s *session, now time.Time, w, h int, video bool, cache *ti
 		if cache != nil {
 			bytes, pieces := cache.Used()
 			text += fmt.Sprintf("; client keeps %d KB in %d pieces, %d reused so far saving %d KB", bytes>>10, pieces, cache.Hits, cache.Saved>>10)
+		}
+		if v.first+v.sharp > 0 {
+			text += fmt.Sprintf("; what is being looked at went first in %d frames, %d areas near it at full quality", v.first, v.sharp)
 		}
 		if s.road != nil {
 			sent, lost, trip, window := s.road.Read()

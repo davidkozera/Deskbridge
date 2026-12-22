@@ -471,6 +471,47 @@ USING THE CLIENT
     half a megabyte, so there is less tidying, and fewer of the short
     pauses tidying causes.
 
+  Scrolling that does not wait, and what you are looking at first
+  (1.14.0-alpha.15):
+  - Scrolling. Over the internet, turning the wheel used to do nothing
+    until the turn had reached the remote PC and the new picture had
+    come back. Now the client watches what happens when you scroll:
+    which part of the screen moves, and how far for each click of the
+    wheel. Once it has seen the same thing twice it stops waiting. You
+    turn the wheel and that part of the picture moves at once, with a
+    plain band in the page's own colour where the lines that have
+    scrolled into view are still on their way; they fill in a moment
+    later. It is a guess, so it is taken back when it is wrong: at the
+    end of a page (the picture slips back, and nothing more is guessed
+    until the page is seen to scroll again), or when something other
+    than scrolling happens. The picture itself is never altered by a
+    guess, only how it is shown.
+    It is done only where it helps: when the round trip to the remote
+    PC is 30 ms or more (so not on the home network), with the wheel
+    alone (not with Ctrl, Shift or Alt), and not with the experimental
+    "graphics card draws the video" switch on. It has to learn each
+    window afresh, so the first two turns of the wheel in a window
+    behave as before. "Save diagnostics" says how many turns were
+    shown ahead and how many guesses were taken back.
+    To switch it off, close the client, open
+    %APPDATA%\Deskbridge\client.txt in Notepad and set
+    "scrollahead=0". "scrollahead=2" does it on any connection, however
+    quick, which is the way to see it at home.
+  - What you are looking at goes first. On a slow connection a large
+    change (a window opening, a page loading) crosses in pieces, and
+    the pieces used to go from the top of the screen down. So a letter
+    typed near the bottom while a page was still arriving waited for
+    everything above it. Now the remote PC sends first whatever is
+    nearest to where you are looking: the pointer, and the place where
+    you are typing (Windows knows where the caret is in some programs;
+    in the rest, the small change that follows each key press shows
+    it). What lies within a couple of lines of those places is also
+    sent at the picture quality you chose, where the rest of a slow
+    link's picture is sent a little softer. The rest of the screen
+    follows in order of distance. On a quick connection everything
+    crosses at once and nothing changes. Windows and Steam Deck servers
+    both do this; it needs nothing from the client.
+
   Tabs you are not looking at. A connection behind another tab used to
   be kept ticking over at a couple of frames a second, with its whole
   picture held in memory (33 MB for a 4K screen). Now, twenty seconds
