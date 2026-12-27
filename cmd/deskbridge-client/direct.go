@@ -40,6 +40,9 @@ func tryDirect(tb *tab) {
 	if old == nil || !old.relayed {
 		return
 	}
+	if i := findComputer(tb.target.name); i >= 0 && computers[i].relayOnly {
+		return // set to go through the relay always: no direct path is looked for
+	}
 	nextLinkID++
 	id, tabID, t := nextLinkID, tb.id, tb.target
 	go func() {

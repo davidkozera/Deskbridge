@@ -644,6 +644,9 @@ func connectFinished(res *connectResult) {
 	how := ""
 	if l.relayed {
 		how = " over the internet, through the relay"
+		if i := findComputer(tb.target.name); i >= 0 && computers[i].relayOnly {
+			how += " (this connection is set to use it always)"
+		}
 	}
 	tb.status = "Connected to " + tb.target.name + how + ".\r\n\r\nClick the remote screen to type on the remote PC. Click in this pane to get your own keyboard back." + videoNote()
 	if !res.auto {

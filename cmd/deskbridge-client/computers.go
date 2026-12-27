@@ -45,6 +45,7 @@ type computer struct {
 	opts             options            // its frame rate, quality and tick boxes
 	hasOpts          bool               // false for one saved before each connection kept its own
 	relayID          string             // what it goes by at the relay, once it has said (see internet.go)
+	relayOnly        bool               // always reached through the relay, never by its own address
 	colour, icon     int                // its tab's colour and icon, 0 for none (see style.go)
 	macs             []net.HardwareAddr // what wakes it, once it has said (see wake.go)
 }
@@ -340,7 +341,9 @@ func forgetComputer() {
 }
 
 // computerLines is the saved list in the form kept in the settings file:
-// name|host|port|password|resolution|display|resolutions offered|settings.
+// name|host|port|password|resolution|display|resolutions offered|settings,
+// and then its place at the relay, colour, icon, what wakes it, and "1" if
+// it is always to be reached through the relay.
 func computerLines() []string {
 	var lines []string
 	for _, c := range computers {
@@ -352,9 +355,13 @@ func computerLines() []string {
 		if c.hasOpts {
 			opts = c.opts.String()
 		}
+		relayOnly := ""
+		if c.relayOnly {
+			relayOnly = "1"
+		}
 		lines = append(lines, "connection="+strings.Join([]string{c.name, c.host, c.port, hex.EncodeToString(c.password),
 			c.res.String(), strconv.Itoa(c.display), strings.Join(modes, ","), opts, c.relayID,
-			strconv.Itoa(c.colour), strconv.Itoa(c.icon), wake.Format(c.macs)}, "|"))
+			strconv.Itoa(c.colour), strconv.Itoa(c.icon), wake.Format(c.macs), relayOnly}, "|"))
 	}
 	return lines
 }
@@ -401,6 +408,9 @@ func parseConnection(v string) {
 	}
 	if len(parts) > 11 {
 		c.macs = wake.Parse(parts[11])
+	}
+	if len(parts) > 12 {
+		c.relayOnly = parts[12] == "1"
 	}
 	computers = append(computers, c)
 }

@@ -162,6 +162,7 @@ func exportConnections() {
 		if c.icon > 0 && c.icon < len(tabIcons) {
 			row.Icon = tabIcons[c.icon].name
 		}
+		row.RelayOnly = c.relayOnly
 		if pw := dpapi(pCryptUnprotectData, c.password); pw != nil {
 			row.Password = string(pw)
 			withPassword++
@@ -204,7 +205,8 @@ func importConnections() {
 	}
 	added, replaced, full := 0, 0, 0
 	for _, row := range list {
-		c := computer{name: row.Name, host: row.Host, port: row.Port, res: resolution{row.Width, row.Height}, display: row.Display}
+		c := computer{name: row.Name, host: row.Host, port: row.Port, res: resolution{row.Width, row.Height}, display: row.Display,
+			relayOnly: row.RelayOnly}
 		if row.Password != "" {
 			c.password = dpapi(pCryptProtectData, []byte(row.Password))
 		}
@@ -227,8 +229,9 @@ func importConnections() {
 		}
 		if i := findComputer(c.name); i >= 0 {
 			if strings.EqualFold(computers[i].host, c.host) {
-				c.modes = computers[i].modes // still the same PC's display
-				c.macs = computers[i].macs   // and its network adapters
+				c.modes = computers[i].modes     // still the same PC's display
+				c.macs = computers[i].macs       // and its network adapters
+				c.relayID = computers[i].relayID // and its place at the relay
 			}
 			// A file that says nothing about them (one from before they
 			// existed) leaves the ones already chosen.
