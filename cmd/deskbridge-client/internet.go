@@ -50,6 +50,9 @@ var relayAddress, relayKey string
 type route struct {
 	host, port                      string
 	relayAddress, relayKey, relayID string
+	// relayOnly: the connection is set to go through the relay always, so
+	// the PC's own address is not tried. Only ever set with a relay to use.
+	relayOnly bool
 }
 
 // routeTo fills in a route for a connection of the given name. Runs on the
@@ -58,17 +61,23 @@ func routeTo(name, host, port string) route {
 	r := route{host: host, port: port}
 	if i := findComputer(name); i >= 0 && relayAddress != "" && relay.ValidID(computers[i].relayID) {
 		r.relayAddress, r.relayKey, r.relayID = relayAddress, relayKey, computers[i].relayID
+		r.relayOnly = computers[i].relayOnly
 	}
 	return r
 }
 
 // routeError is a failure to reach a server by any way open to it.
 type routeError struct {
-	local error
+	local error // nil if its own address was not tried (a connection set to use the relay always)
 	far   error // nil if there was no relay to try
 }
 
-func (e *routeError) Error() string { return e.local.Error() }
+func (e *routeError) Error() string {
+	if e.local == nil {
+		return e.far.Error()
+	}
+	return e.local.Error()
+}
 
 // dial reaches a server: by its own address if that answers, otherwise
 // through the relay. relayed reports which.
@@ -83,6 +92,16 @@ func (r route) dial(timeout time.Duration) (nc net.Conn, relayed bool, err error
 				res.nc.Close()
 			}
 		}()
+	}
+	if r.relayOnly && r.relayID != "" {
+		// Set to go through the relay always: its own address is left alone.
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel() // only bounds the attempt; an open connection outlives it
+		nc, err := relay.Connect(ctx, r.relayAddress, r.relayKey, r.relayID)
+		if err != nil {
+			return nil, false, &routeError{far: err}
+		}
+		return nc, true, nil
 	}
 	local := make(chan result, 1)
 	go func() {
@@ -141,6 +160,9 @@ func describeRouteError(err error, host, port string) string {
 		return "Could not reach " + addr + ".\r\n\r\nCheck that Deskbridge is running on that PC and that both PCs are on the same network."
 	}
 	s := "Could not reach " + addr + " on this network, and "
+	if re.local == nil {
+		s = "This connection is set to use the internet relay always, and "
+	}
 	switch {
 	case errors.Is(re.far, relay.ErrAway):
 		s += "that PC is not connected to the internet relay. It may be off, asleep or offline."
@@ -286,5 +308,42 @@ func relayInfoArrived(tb *tab) {
 	if computers[i].relayID != id {
 		computers[i].relayID = id
 		saveSettings()
+	}
+}
+
+// relayOnlyPicked turns "Always connect through the internet relay" on or
+// off for a saved connection, and says what that will mean. UI thread.
+func relayOnlyPicked(name string, tb *tab) {
+	i := findComputer(name)
+	if i < 0 {
+		return
+	}
+	c := &computers[i]
+	c.relayOnly = !c.relayOnly
+	saveSettings()
+	connected := tb != nil && tb.l != nil
+	var note string
+	switch {
+	case !c.relayOnly:
+		note = c.name + " will be reached by its own address when that answers, and through the internet relay otherwise, as usual."
+		if connected && tb.l.relayed {
+			note += "\r\n\r\nThis takes effect the next time you connect to it."
+		}
+	case relayAddress == "":
+		note = c.name + " is set to use the internet relay always, but this client has no relay code. Until one is set under More, it is reached by its own address."
+	case !relay.ValidID(c.relayID):
+		note = c.name + " is set to use the internet relay always. This client does not yet know its place at the relay: it learns that the first time it connects to the PC by its own address, with the relay set up on that PC. Until then it is reached by its own address."
+	default:
+		note = c.name + " will now be reached through the internet relay only: its own address is not tried, and no direct connection is looked for afterwards."
+		if connected && !tb.l.relayed {
+			note += "\r\n\r\nThis takes effect the next time you connect to it. Disconnect and connect again to go through the relay now."
+		} else if connected {
+			note += "\r\n\r\nThis takes effect the next time you connect to it."
+		}
+	}
+	if tb != nil {
+		setTabStatus(tb, note)
+	} else {
+		setStatus(note)
 	}
 }

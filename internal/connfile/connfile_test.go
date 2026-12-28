@@ -15,7 +15,7 @@ func TestRoundTrip(t *testing.T) {
 		{Name: "Café", Host: "cafe.local", Port: "47600", Display: DisplayNotSet},
 	}
 	data := Encode(in)
-	if !strings.HasPrefix(string(data), "\xEF\xBB\xBFName,Computer,Port,Password,Resolution,Display,Frames per second,Quality,Sound,Allow sleep,Copy and paste,Video for motion,Fast capture,Colour,Icon\r\n") {
+	if !strings.HasPrefix(string(data), "\xEF\xBB\xBFName,Computer,Port,Password,Resolution,Display,Frames per second,Quality,Sound,Allow sleep,Copy and paste,Video for motion,Fast capture,Colour,Icon,Always use relay\r\n") {
 		t.Fatalf("unexpected start: %q", data[:140])
 	}
 	out, skipped, err := Decode(data)
@@ -80,5 +80,25 @@ func TestColourAndIcon(t *testing.T) {
 	old, _, err := Decode([]byte("Name,Computer\r\nX,x\r\n"))
 	if err != nil || len(old) != 1 || old[0].Colour != "" || old[0].Icon != "" {
 		t.Fatal(err, old)
+	}
+}
+
+func TestRelayOnly(t *testing.T) {
+	in := []Connection{
+		{Name: "A", Host: "a", Port: "7890", Display: DisplayNotSet, RelayOnly: true},
+		{Name: "B", Host: "b", Port: "7890", Display: DisplayNotSet, Colour: "Blue", RelayOnly: true},
+		{Name: "C", Host: "c", Port: "7890", Display: DisplayNotSet, Colour: "Blue"},
+	}
+	out, skipped, err := Decode(Encode(in))
+	if err != nil || skipped != 0 || len(out) != 3 {
+		t.Fatalf("decode: %v, %d skipped, %d read", err, skipped, len(out))
+	}
+	if !out[0].RelayOnly || !out[1].RelayOnly || out[2].RelayOnly || out[1].Colour != "Blue" || out[0].HasSettings {
+		t.Fatalf("read back as %+v", out)
+	}
+	// A file from before the column existed says nothing: not set.
+	old, _, err := Decode([]byte("Name,Computer,Port,Password\r\nOld,old,7890,pw\r\n"))
+	if err != nil || len(old) != 1 || old[0].RelayOnly {
+		t.Fatalf("an old file read as %+v (%v)", old, err)
 	}
 }

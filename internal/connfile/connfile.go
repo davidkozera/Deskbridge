@@ -38,11 +38,15 @@ type Connection struct {
 	// The colour and icon of the connection's tab, by name ("Blue",
 	// "Laptop"); empty for none.
 	Colour, Icon string
+
+	// RelayOnly is set for a connection that is always to be made through
+	// the internet relay, never by the PC's own address.
+	RelayOnly bool
 }
 
 var header = []string{"Name", "Computer", "Port", "Password", "Resolution", "Display",
 	"Frames per second", "Quality", "Sound", "Allow sleep", "Copy and paste", "Video for motion", "Fast capture",
-	"Colour", "Icon"}
+	"Colour", "Icon", "Always use relay"}
 
 func yesNo(v bool) string {
 	if v {
@@ -89,6 +93,12 @@ func Encode(list []Connection) []byte {
 				row = append(row, "")
 			}
 			row = append(row, c.Colour, c.Icon)
+		}
+		if c.RelayOnly {
+			for len(row) < 15 {
+				row = append(row, "")
+			}
+			row = append(row, "yes")
 		}
 		w.Write(row)
 	}
@@ -182,6 +192,7 @@ func Decode(data []byte) (list []Connection, skipped int, err error) {
 		if s := clean(field(14)); len(s) <= 32 {
 			c.Icon = s
 		}
+		c.RelayOnly = isYes(field(15))
 		if len(list) >= MaxConnections {
 			skipped++
 			continue

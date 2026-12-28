@@ -98,7 +98,7 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	}
 	defer pDestroyMenu.Call(menu) // takes the two inside it along
 	const popup, checked, separator = 0x0010, 0x0008, 0x0800
-	const colourBase, iconBase, closeID, wakeID = 100, 200, 1, 2
+	const colourBase, iconBase, closeID, wakeID, relayOnlyID = 100, 200, 1, 2, 3
 	colour, icon := styleOf(name, tb)
 	for i, c := range tabColours {
 		flags := uintptr(0)
@@ -116,6 +116,19 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	}
 	pAppendMenu.Call(menu, popup, colours, uintptr(unsafe.Pointer(u16ptr("Colour"))))
 	pAppendMenu.Call(menu, popup, icons, uintptr(unsafe.Pointer(u16ptr("Icon"))))
+	// A saved PC can be set to be reached through the internet relay
+	// always, never by its own address (see relayOnlyPicked).
+	if i := findComputer(name); i >= 0 {
+		const greyed = 0x0001
+		flags, text := uintptr(0), "Always connect through the internet relay"
+		if computers[i].relayOnly {
+			flags = checked
+		} else if relayAddress == "" {
+			flags, text = greyed, text+" (no relay code is set)"
+		}
+		pAppendMenu.Call(menu, separator, 0, 0)
+		pAppendMenu.Call(menu, flags, relayOnlyID, uintptr(unsafe.Pointer(u16ptr(text))))
+	}
 	// "Wake up" is for a saved PC that is not connected.
 	if findComputer(name) >= 0 && (tb == nil || tb.l == nil) {
 		pAppendMenu.Call(menu, separator, 0, 0)
@@ -132,6 +145,9 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	switch c := int(choice); {
 	case c == wakeID:
 		wakeAsked(name)
+		return
+	case c == relayOnlyID:
+		relayOnlyPicked(name, tb)
 		return
 	case c == closeID && tb != nil:
 		if tabByID(tb.id) == tb {

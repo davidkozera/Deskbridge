@@ -112,6 +112,27 @@ INTERNET
   updating saved servers works through the relay in the same way.
 
   THE DIRECT CONNECTION
+  Always through the relay, for one connection (1.14.0-alpha.16).
+  Right-click a saved PC's tab, or its card under "Your PCs", and tick
+  "Always connect through the internet relay". That connection is then
+  made through the relay only: the PC's own address is not tried first,
+  and no direct connection is looked for afterwards, so it stays
+  "Internet (relay)" for as long as it is up. Other saved PCs are not
+  affected. It is for a PC whose own address gets in the way: one that
+  answers slowly or wrongly on the network you are on, or shares its
+  address with something else there. Expect it to be slower than the
+  PC's own address at home, since everything goes out to the relay and
+  back. Untick it to go back to the usual order.
+  Two things it needs: a relay code set in this client, and the client
+  to have connected to that PC once by its own address after the relay
+  was set up there (that is when it learns the PC's place at the
+  relay). Until both are so, the tick is remembered but the PC is still
+  reached by its own address, and the pane says so when you tick it. If
+  the relay or the PC cannot be reached, the connection fails with a
+  message saying so; it does not fall back to the PC's own address.
+  The setting is kept in the exported connections file, in a column
+  called "Always use relay".
+
   A few seconds after a connection through the relay is up, the client
   and the server (both 1.14.0 or newer) try to make a path straight to
   each other across the internet, without anything being set up on
