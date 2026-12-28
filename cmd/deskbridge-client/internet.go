@@ -218,6 +218,15 @@ func note(text string, flags uintptr) uintptr {
 	return r
 }
 
+// relayReady reports whether a saved PC can be reached through the
+// internet relay from this client: the client has a relay code, and the
+// PC has said, on a connection made by its own address, where it is at
+// that relay. It does not say the PC is there now: one that is off or
+// asleep is not.
+func relayReady(c computer) bool {
+	return relayAddress != "" && relay.ValidID(c.relayID)
+}
+
 // useCopiedRelayCode takes the relay code from the clipboard.
 func useCopiedRelayCode() {
 	address, key, err := relay.ParseCode(winclip.ReadText(hMain))
@@ -246,6 +255,7 @@ func useCopiedRelayCode() {
 	setStatus(s)
 	refreshRelayVersion()
 	refreshVersionLine()
+	pInvalidateRect.Call(hView, 0, 0) // (the home screen's cards say which PCs are ready for the relay)
 }
 
 // turnRelayOff stops this client using the relay, and optionally the PCs
@@ -282,6 +292,7 @@ func turnRelayOff() {
 	setStatus("Internet access is off in this client. Saved connections are reached on the local network only.")
 	refreshRelayVersion()
 	refreshVersionLine()
+	pInvalidateRect.Call(hView, 0, 0) // (the home screen's cards say which PCs are ready for the relay)
 }
 
 // offerRelay tells a connected server which relay to use, once for each

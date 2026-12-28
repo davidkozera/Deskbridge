@@ -103,6 +103,14 @@ INTERNET
      relay and stays connected, and the client remembers the ID it goes
      by there. That is all the setting up a server needs.
 
+  Which PCs are ready (1.14.0-alpha.22). While a relay code is set,
+  each card under "Your PCs" says in the corner of its picture
+  "Relay ready" (in green) or "Relay not set up". Ready means step 3 is
+  done for that PC on this client, so its connection will work away
+  from its network. It does not say the PC is switched on. Not set up
+  means: connect to it once while on its network. With no relay code
+  set the cards say nothing about the relay.
+
   From then on, opening a saved connection tries the PC's own address
   first. If that has not answered within a second and a half, the relay
   is tried as well, and whichever answers is used (the PC's own address
