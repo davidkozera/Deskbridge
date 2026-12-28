@@ -72,6 +72,7 @@ const (
 	modeGame
 	modeDesktopX11
 	modeDesktopWayland
+	modeDirect // no desktop: the display is read directly (a Raspberry Pi running RetroPie; see pi.go)
 )
 
 // Frames the helper has delivered whole, and as only the parts that
@@ -235,6 +236,13 @@ func detect() (mode int, display, xauthority string) {
 		return modeDesktopX11, os.Getenv("DISPLAY"), os.Getenv("XAUTHORITY")
 	case "wayland":
 		return modeDesktopWayland, "", ""
+	case "direct":
+		return modeDirect, "", ""
+	}
+	if isPi() {
+		// A Pi running RetroPie has no desktop: whatever is drawing draws
+		// straight to the display, and that is where it is read from.
+		return modeDirect, "", ""
 	}
 	entries, _ := os.ReadDir("/proc")
 	uid := os.Getuid()
@@ -321,6 +329,8 @@ func (s *screen) run() {
 			s.runX11(display, xauthority)
 		case modeDesktopWayland:
 			s.runWayland()
+		case modeDirect:
+			s.runDirect()
 		default:
 			s.setInput(nil)
 			s.say("Screen: none found.", "The Steam Deck is between modes, or showing something this server does not know. Waiting.")

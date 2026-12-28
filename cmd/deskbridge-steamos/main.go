@@ -46,13 +46,26 @@ func home() string {
 	return h
 }
 
-func installDir() string   { return filepath.Join(home(), ".local", "share", "deskbridge") }
-func installedExe() string { return filepath.Join(installDir(), "deskbridge-steamos") }
-func configDir() string    { return filepath.Join(home(), ".config", "deskbridge") }
+func installDir() string {
+	if isPi() {
+		return "/opt/deskbridge" // (a service of the whole system there, not of one user: see pi.go)
+	}
+	return filepath.Join(home(), ".local", "share", "deskbridge")
+}
+func installedExe() string { return filepath.Join(installDir(), programName()) }
+func configDir() string {
+	if isPi() {
+		return "/etc/deskbridge"
+	}
+	return filepath.Join(home(), ".config", "deskbridge")
+}
 func passwordPath() string { return filepath.Join(configDir(), "password.txt") }
 func relayPath() string    { return filepath.Join(configDir(), "relay.txt") }
 func logPath() string      { return filepath.Join(installDir(), "log.txt") }
 func unitPath() string {
+	if isPi() {
+		return "/etc/systemd/system/" + unitName
+	}
 	return filepath.Join(home(), ".config", "systemd", "user", unitName)
 }
 
@@ -91,7 +104,7 @@ func newPassword() string {
 
 func askPassword(in *bufio.Reader) string {
 	for {
-		fmt.Print("Type a password for connecting to this Steam Deck (12 or more characters): ")
+		fmt.Print("Type a password for connecting to this " + deviceName() + " (12 or more characters): ")
 		line, err := in.ReadString('\n')
 		pw := strings.TrimSpace(line)
 		if len(pw) >= 12 {
@@ -113,7 +126,10 @@ func savePassword(pw string) error {
 }
 
 func systemctl(args ...string) (string, error) {
-	out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	if !isPi() {
+		args = append([]string{"--user"}, args...)
+	}
+	out, err := exec.Command("systemctl", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -383,7 +399,7 @@ func relayInfo() []byte {
 func run() {
 	pw := readPassword()
 	if pw == "" {
-		fmt.Fprintln(os.Stderr, "No password is set. Run:  deskbridge-steamos install   (or: deskbridge-steamos password)")
+		fmt.Fprintln(os.Stderr, "No password is set. Run:  "+programName()+" install   (or: "+programName()+" password)")
 		os.Exit(1)
 	}
 	// The log goes to the terminal or the system journal, and to a file
@@ -404,7 +420,10 @@ func run() {
 	if err != nil {
 		log.Fatalf("Could not listen on port %s: %v. Is Deskbridge already running?", proto.DefaultPort, err)
 	}
-	log.Printf("Deskbridge %s for SteamOS, listening on port %s (%s)", proto.Version, proto.DefaultPort, strings.Join(addresses(), ", "))
+	log.Printf("Deskbridge %s for %s, listening on port %s (%s)", proto.Version, systemName(), proto.DefaultPort, strings.Join(addresses(), ", "))
+	if isPi() {
+		piStarting()
+	}
 	go scr.run()
 	relayMu.Lock()
 	relayServe = func(nc net.Conn) { serve(nc, cfg, key) }
@@ -432,11 +451,27 @@ func main() {
 	case "run":
 		run()
 	case "install":
-		install()
+		if isPi() {
+			piInstall()
+		} else {
+			install()
+		}
 	case "uninstall":
-		uninstall()
+		if isPi() {
+			piUninstall()
+		} else {
+			uninstall()
+		}
 	case "status":
-		status()
+		if isPi() {
+			piStatus()
+		} else {
+			status()
+		}
+	case "probe":
+		piProbe() // what the display hardware says, and a picture of the screen: for when there is no picture
+	case "soundtap":
+		soundTap() // run by the sound system, not by a person (see pisound.go)
 	case "password":
 		// A new strong one by default; "choose" to type your own, "show"
 		// to see the one in use.
@@ -448,7 +483,7 @@ func main() {
 		switch how {
 		case "show":
 			if pw = readPassword(); pw == "" {
-				fmt.Println("No password is set yet. Run: deskbridge-steamos install")
+				fmt.Println("No password is set yet. Run: " + programName() + " install")
 			} else {
 				fmt.Println(pw)
 			}
@@ -458,9 +493,9 @@ func main() {
 		case "":
 			pw = newPassword()
 		default:
-			fmt.Println("Use: deskbridge-steamos password          make a new strong password")
-			fmt.Println("     deskbridge-steamos password choose   type one of your own (12 or more characters)")
-			fmt.Println("     deskbridge-steamos password show     show the one in use")
+			fmt.Println("Use: " + programName() + " password          make a new strong password")
+			fmt.Println("     " + programName() + " password choose   type one of your own (12 or more characters)")
+			fmt.Println("     " + programName() + " password show     show the one in use")
 			return
 		}
 		if err := savePassword(pw); err != nil {
@@ -482,8 +517,8 @@ func main() {
 	case "version":
 		fmt.Println(proto.Version)
 	default:
-		fmt.Println("Deskbridge server for SteamOS,", proto.Version)
-		fmt.Println("Use: deskbridge-steamos install | password | status | uninstall   (or no word, to run it in this terminal)")
+		fmt.Println("Deskbridge server for "+systemName()+",", proto.Version)
+		fmt.Println("Use: " + programName() + " install | password | status | uninstall   (or no word, to run it in this terminal)")
 	}
 }
 

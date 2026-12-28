@@ -57,7 +57,9 @@ func (h *soundHub) want(s *session, on bool) {
 		case s.audio <- soundChunk{}: // tells it the format first
 		default:
 		}
-		if h.cmd == nil && !h.failed {
+		// (On a Raspberry Pi the sound arrives by itself, from the tap
+		// in the Pi's sound setup: see pisound.go.)
+		if h.cmd == nil && !h.failed && !isPi() {
 			h.start()
 		}
 		return
@@ -132,6 +134,29 @@ func (h *soundHub) deliver(enc *ffenc.AudioEncoder) {
 }
 
 // start begins recording. Callers hold mu.
+// spread gives a fiftieth of a second of sound, as recorded, to everyone
+// listening.
+func (h *soundHub) spread(chunk []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.listeners) == 0 {
+		return
+	}
+	enc := h.encoder()
+	if enc != nil {
+		enc.Write(chunk)
+	}
+	for s := range h.listeners {
+		if enc != nil && s.takesAAC() {
+			continue // its sound comes from the encoder (see deliver)
+		}
+		select {
+		case s.audio <- soundChunk{false, chunk}:
+		default: // that client is not keeping up; skip it
+		}
+	}
+}
+
 func (h *soundHub) start() {
 	cmd := exec.Command("parec", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20",
 		"--client-name=Deskbridge", "-d", "@DEFAULT_MONITOR@")
@@ -157,21 +182,7 @@ func (h *soundHub) start() {
 				break
 			}
 			got = true
-			h.mu.Lock()
-			enc := h.encoder()
-			if enc != nil {
-				enc.Write(chunk)
-			}
-			for s := range h.listeners {
-				if enc != nil && s.takesAAC() {
-					continue // its sound comes from the encoder (see deliver)
-				}
-				select {
-				case s.audio <- soundChunk{false, chunk}:
-				default: // that client is not keeping up; skip it
-				}
-			}
-			h.mu.Unlock()
+			h.spread(chunk)
 		}
 		cmd.Wait()
 		h.mu.Lock()

@@ -149,7 +149,9 @@ func saveDiagnostics() {
 				version = *v
 			}
 			kind := "Windows"
-			if l.steamos.Load() {
+			if l.pi.Load() {
+				kind = "Raspberry Pi"
+			} else if l.steamos.Load() {
 				kind = "Steam Deck"
 			}
 			l.fbMu.RLock()

@@ -32,6 +32,7 @@ func main() {
 	version := flag.String("version", "", "version the setup program installs")
 	steamos := flag.Bool("steamos", false, "the file is the Steam Deck server, not the Windows setup program")
 	relay := flag.Bool("relay", false, "the file is the relay, not the Windows setup program")
+	pi := flag.Bool("pi", false, "the file is the Raspberry Pi server, not the Windows setup program")
 	flag.Parse()
 
 	if *genkey {
@@ -66,6 +67,9 @@ func main() {
 	}
 	if *relay {
 		sig, check = update.SignRelay(seed, *version, installer), update.VerifyRelay
+	}
+	if *pi {
+		sig, check = update.SignPi(seed, *version, installer), update.VerifyPi
 	}
 	if err := check(*version, installer, sig); err != nil {
 		fail("the private key does not match the public key built into Deskbridge (internal/update/key.go)")

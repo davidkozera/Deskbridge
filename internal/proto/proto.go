@@ -76,6 +76,7 @@ const (
 	MsgResume        = 64 // token (16 bytes), frame u32: the client still has the picture of an earlier connection, up to that frame (see internal/resume)
 	MsgBye           = 65 // the client is closing this connection on purpose and will not be back for its picture
 	MsgDirectHop     = 69 // as MsgDirect, from a client that can also go by way of the relay's UDP hop: a byte of flags (1: by the hop only), then its addresses
+	MsgPad           = 71 // the state of a game controller at the client, sent when it changes: buttons u16 (as XInput numbers them), left and right trigger u8 each, then left stick x, y and right stick x, y as i16 (up and right positive)
 	MsgKeepUp        = 66 // u8: the most frames a second the client can show just now, when that is fewer than it asked for; 0 when it can keep up again
 )
 
@@ -102,13 +103,14 @@ const (
 
 // What a server says it can do, in MsgFeatures.
 const (
-	FeatSleep   = 1  // MsgSleep
-	FeatRefresh = 2  // MsgRefresh
-	FeatRecord  = 4  // MsgRecordGet
-	FeatResume  = 8  // MsgSession and MsgResume
-	FeatLanes   = 16 // a direct connection may carry several lanes (see proto.Conn.AddLane)
-	FeatHop     = 32 // MsgDirectHop: a connection by way of the relay's UDP hop
-	FeatBundle  = 64 // RoleLane and RoleBundle: several connections through the relay as one (see internal/bundle)
+	FeatSleep   = 1   // MsgSleep
+	FeatRefresh = 2   // MsgRefresh
+	FeatRecord  = 4   // MsgRecordGet
+	FeatResume  = 8   // MsgSession and MsgResume
+	FeatLanes   = 16  // a direct connection may carry several lanes (see proto.Conn.AddLane)
+	FeatHop     = 32  // MsgDirectHop: a connection by way of the relay's UDP hop
+	FeatBundle  = 64  // RoleLane and RoleBundle: several connections through the relay as one (see internal/bundle)
+	FeatPad     = 128 // MsgPad: a game controller held at the client works as one plugged into the server
 )
 
 // What a client says it understands, in the tenth byte of MsgSettings.

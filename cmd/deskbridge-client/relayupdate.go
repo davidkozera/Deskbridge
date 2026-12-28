@@ -64,6 +64,40 @@ func askRelay(address, key string) {
 	relayKnown.Store(now)
 }
 
+// relayVersionShown is what the bottom of the pane says of the relay's
+// version. UI thread.
+func relayVersionShown() string {
+	st := relayKnown.Load()
+	switch {
+	case st == nil || st.address != relayAddress:
+		return "checking..."
+	case st.tooOld:
+		return "an older version (not reported)"
+	case st.err != "":
+		return "not answering"
+	case st.version == "":
+		return "version not reported"
+	}
+	return st.version
+}
+
+// refreshRelayVersion asks the relay its version again, in the
+// background, and has the pane brought up to date when it has answered:
+// for when a relay has just been set, or a connection through it has just
+// been made (it may have been restarted, or have updated itself, since
+// it was last asked). UI thread.
+func refreshRelayVersion() {
+	address, key := relayAddress, relayKey
+	if address == "" {
+		relayKnown.Store(nil)
+		return
+	}
+	go func() {
+		askRelay(address, key)
+		pPostMessage.Call(hMain, wmUpdateInfo, 0, 0)
+	}()
+}
+
 // relayBehind reports whether the relay, or its hop, should be moved to
 // target. UI thread.
 func relayBehind(target string) bool {

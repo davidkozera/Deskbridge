@@ -48,6 +48,10 @@ if pkg-config --exists libpipewire-0.3; then
 		$(pkg-config --cflags --libs libpipewire-0.3) -lm
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/deskbridge-steamos ./cmd/deskbridge-steamos
 	echo "Built dist/deskbridge-steamos"
+	# The same server for a Raspberry Pi 5 running RetroPie (see README:
+	# RASPBERRY PI): built for the Pi's processor, and as its "pi" edition.
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=pi" -o dist/deskbridge-pi ./cmd/deskbridge-steamos
+	echo "Built dist/deskbridge-pi"
 else
 	echo "Not building the Steam Deck server: the PipeWire development files are not installed."
 fi

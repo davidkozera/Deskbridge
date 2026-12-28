@@ -45,7 +45,7 @@ func LaneOf(t byte) byte {
 	switch t {
 	case MsgAudioFmt, MsgAudio, MsgAudioAAC:
 		return LaneSound
-	case MsgPing, MsgPong, MsgCursor, MsgPointer, MsgLinkInfo:
+	case MsgPing, MsgPong, MsgCursor, MsgPointer, MsgLinkInfo, MsgPad:
 		return LaneLight
 	}
 	if IsClipMsg(t) {

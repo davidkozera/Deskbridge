@@ -83,7 +83,7 @@ func Kinds() []Kind {
 		{H264, hardware, true, vaapi("h264_vaapi")},
 		{H264, "the processor (x264)", false, func(bitrate int) []string {
 			return append([]string{"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
-				"-x264-params", "keyint=100000:scenecut=0", "-threads", "4"}, rate(bitrate)...)
+				"-x264-params", "keyint=100000:scenecut=0", "-threads", strconv.Itoa(SoftwareThreads)}, rate(bitrate)...)
 		}},
 	}
 }
@@ -368,3 +368,8 @@ func try(k Kind) error {
 	}
 	return nil
 }
+
+// SoftwareThreads is how many threads the software encoder (libx264) is
+// given. Four suits a PC; a small computer that is also running the game
+// being watched does better leaving some of its processor for the game.
+var SoftwareThreads = 4

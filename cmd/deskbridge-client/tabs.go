@@ -624,6 +624,9 @@ func connectFinished(res *connectResult) {
 	tb.reconnecting, tb.attempt, tb.viewNote, tb.restoreFullscreen = false, 0, "", false
 	tb.everConnected = true
 	tb.wasFar = l.relayed || l.direct
+	if l.relayed && !l.bundled {
+		refreshRelayVersion() // shown at the bottom of the pane; it may have changed since last asked
+	}
 	tb.displayRequested, tb.resRequested = false, false
 	tb.watching = false
 	tb.l = l

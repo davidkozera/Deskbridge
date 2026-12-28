@@ -45,7 +45,8 @@ type savedServer struct {
 	rt                         route // how to reach it, set when it is to be contacted
 	state                      int
 	version                    string
-	steamos                    bool // it is a Steam Deck, which takes a different update
+	steamos                    bool // it is a Linux server (a Steam Deck or a Raspberry Pi), which takes a different update
+	pi                         bool // ... and of those, a Raspberry Pi
 }
 
 func (o savedServer) key() string { return strings.ToLower(net.JoinHostPort(o.host, o.port)) }
@@ -105,7 +106,7 @@ func checkServers() {
 				m, state := openMaintenance(*o, false)
 				o.state = state
 				if m != nil {
-					o.version, o.steamos = m.version, m.steamos
+					o.version, o.steamos, o.pi = m.version, m.steamos, m.pi
 					m.close()
 				}
 				// An old server and a wrong password look the same from
@@ -133,7 +134,7 @@ func checkServers() {
 //
 // deckToo says whether target has a Steam Deck server; if not, saved Steam
 // Decks are left out.
-func behind(target string, deckToo bool) []savedServer {
+func behind(target string, deckToo, piToo bool) []savedServer {
 	list := savedServers.Load()
 	if list == nil {
 		return nil
@@ -146,7 +147,7 @@ func behind(target string, deckToo bool) []savedServer {
 	}
 	var out []savedServer
 	for _, o := range *list {
-		if connected[o.key()] || (o.steamos && !deckToo) {
+		if connected[o.key()] || (o.steamos && !o.pi && !deckToo) || (o.pi && !piToo) {
 			continue
 		}
 		switch o.state {
@@ -169,7 +170,8 @@ type maintenance struct {
 	tc      *tls.Conn
 	c       *proto.Conn
 	version string // empty if the server did not say
-	steamos bool   // it is a Steam Deck
+	steamos bool   // it is a Linux server (a Steam Deck or a Raspberry Pi)
+	pi      bool   // ... and of those, a Raspberry Pi
 	result  chan []byte
 	done    chan struct{}
 }
@@ -238,6 +240,10 @@ func openMaintenance(o savedServer, takeOver bool) (*maintenance, int) {
 	select {
 	case v := <-version:
 		m.version, m.steamos = strings.CutSuffix(v, update.SteamOSMark)
+		if !m.steamos {
+			m.version, m.pi = strings.CutSuffix(v, update.PiMark)
+			m.steamos = m.pi
+		}
 	case <-m.done:
 		m.close()
 		return nil, serverUnreachable
@@ -292,10 +298,10 @@ func updateServer(o savedServer, pk *packages) (string, savedServer) {
 		return o.name + ": its saved password was not accepted.", o
 	}
 	defer m.close()
-	o.version, o.steamos = m.version, m.steamos
-	signature, installer, ok := pk.suited(m.steamos)
+	o.version, o.steamos, o.pi = m.version, m.steamos, m.pi
+	signature, installer, ok := pk.suited(m.steamos, m.pi)
 	if !ok {
-		return o.name + ": not updated: version " + version + " has no Steam Deck server.", o
+		return o.name + ": not updated: version " + version + " has no " + linuxKind(m.pi) + " server.", o
 	}
 	if m.version != "" && !update.Allowed(m.version, version) {
 		if m.version == version {
@@ -331,7 +337,7 @@ func updateServers(list []savedServer, pk *packages) string {
 		for _, a := range after {
 			for j := range merged {
 				if merged[j].key() == a.key() {
-					merged[j].state, merged[j].version, merged[j].steamos = a.state, a.version, a.steamos
+					merged[j].state, merged[j].version, merged[j].steamos, merged[j].pi = a.state, a.version, a.steamos, a.pi
 				}
 			}
 		}

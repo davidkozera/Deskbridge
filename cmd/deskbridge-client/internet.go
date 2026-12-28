@@ -244,6 +244,7 @@ func useCopiedRelayCode() {
 	}
 	openPane()
 	setStatus(s)
+	refreshRelayVersion()
 	refreshVersionLine()
 }
 
@@ -279,6 +280,7 @@ func turnRelayOff() {
 	saveSettings()
 	openPane()
 	setStatus("Internet access is off in this client. Saved connections are reached on the local network only.")
+	refreshRelayVersion()
 	refreshVersionLine()
 }
 

@@ -262,7 +262,8 @@ type link struct {
 	relayTold   bool                   // UI thread: this client has told it which relay to use
 	wakeInfo    atomic.Pointer[[]byte] // the hardware addresses the server says wake it (see wake.go)
 	canWake     atomic.Bool            // it can send wake-ups for other PCs
-	steamos     atomic.Bool            // the server is a Steam Deck
+	steamos     atomic.Bool            // the server is a Linux one (a Steam Deck or a Raspberry Pi), which takes an update of its own
+	pi          atomic.Bool            // ... and of those, a Raspberry Pi
 	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs      atomic.Int32           // and its round trip, 0 until measured
 	pong        atomic.Bool            // the server answers pings, so silence means the link is dead
@@ -763,7 +764,7 @@ func buildPane() {
 	hCheck = push("Check for updates", btnPlain, m, w, 28, idCheck)
 	// Above it: save the flight recorder to a file (see record.go).
 	hDiag = push("Save diagnostics", btnPlain, m, w, 28, idDiag)
-	hVersion = control("STATIC", "", 0, 0, m, y+204, w, versionLineH, 0)
+	hVersion = control("STATIC", "", 0, 0, m, y+204, w, versionLineH(), 0)
 	statics[hVersion] = inkMuted
 	refreshVersionLine()
 
@@ -859,7 +860,7 @@ func layout() {
 	if updateOffered {
 		lowest += sc(32 + 18)
 	}
-	versionY := max(ch-sc(versionLineH+10), lowest)
+	versionY := max(ch-sc(versionLineH()+10), lowest)
 	checkY := versionY - sc(28+8)
 	pMoveWindow.Call(hCheck, uintptr(sc(m)), uintptr(checkY), uintptr(sc(w)), uintptr(sc(28)), 1)
 	diagY := checkY - sc(28+6)
@@ -870,14 +871,26 @@ func layout() {
 		pMoveWindow.Call(hUpdate, uintptr(sc(m)), uintptr(statusEnd), uintptr(sc(w)), uintptr(sc(32)), 1)
 		statusEnd -= sc(8)
 	}
-	pMoveWindow.Call(hVersion, uintptr(sc(m)), uintptr(versionY), uintptr(sc(w)), uintptr(sc(versionLineH)), 1)
+	pMoveWindow.Call(hVersion, uintptr(sc(m)), uintptr(versionY), uintptr(sc(w)), uintptr(sc(versionLineH())), 1)
 	pMoveWindow.Call(hStatus, uintptr(sc(m)), uintptr(sc(statusTop)), uintptr(sc(w)), uintptr(max(statusEnd-sc(statusTop), sc(16))), 1)
 	placeTips()
 	placeCards(x, y, cw, ch)
 	placeVideo()
 }
 
-const versionLineH = 36 // two lines
+// versionLineH is how tall the lines at the bottom of the pane are: one
+// for the client and one for the server, and with a relay in use one for
+// the relay.
+func versionLineH() int {
+	if relayAddress != "" {
+		return 54
+	}
+	return 36
+}
+
+// versionLinesNow is how many lines were last laid out for, so that the
+// pane is laid out again when a relay is taken up or given up.
+var versionLinesNow int
 
 // refreshVersionLine fills in the line at the bottom of the pane.
 func refreshVersionLine() {
@@ -886,7 +899,9 @@ func refreshVersionLine() {
 		server = "version not reported" // servers older than 1.1.0 do not say
 		if v := l.version.Load(); v != nil {
 			server = *v
-			if l.steamos.Load() {
+			if l.pi.Load() {
+				server += " (Raspberry Pi)"
+			} else if l.steamos.Load() {
 				server += " (Steam Deck)"
 			}
 		}
@@ -894,10 +909,18 @@ func refreshVersionLine() {
 	// A line each, so that long version names (1.11.0-alpha.2) fit. How
 	// the connection is doing is on the card under the signal bars.
 	line := "Client " + proto.Version + "\r\nServer " + server
-	if cur.Load() == nil && relayAddress != "" {
-		line = "Client " + proto.Version + "\r\nInternet access: on"
+	if relayAddress != "" {
+		// The internet relay, below the server (see relayupdate.go for
+		// how its version is learned).
+		line += "\r\nRelay " + relayVersionShown()
 	}
 	setText(hVersion, line)
+	if h := versionLineH(); h != versionLinesNow {
+		versionLinesNow = h
+		if hVersion != 0 && hMain != 0 {
+			layout() // room for the relay's line, or the room given back
+		}
+	}
 }
 
 // framesShown counts frames as they arrive; once a second the UI thread
@@ -1765,7 +1788,12 @@ func receiver(l *link) {
 				// A Steam Deck marks its version, as it takes a
 				// different update (see update.go).
 				v, deck := strings.CutSuffix(string(p[1:]), update.SteamOSMark)
-				l.steamos.Store(deck)
+				pi := false
+				if !deck {
+					v, pi = strings.CutSuffix(v, update.PiMark) // a Raspberry Pi marks its version too
+				}
+				l.steamos.Store(deck || pi)
+				l.pi.Store(pi)
 				l.version.Store(&v)
 				pPostMessage.Call(hMain, wmUpdateInfo, 0, 0)
 			case proto.NoticeReplaced:
