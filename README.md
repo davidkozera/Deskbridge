@@ -18,4 +18,16 @@ Deskbridge can reach a PC on another network through a relay, with no ports open
 
 The relay code holds the relay's key, so treat it like a password. It can be read again later under the deployment's Outputs, or pieced together from the container app's address and its `relay-key` secret.
 
+### Optional: the relay's UDP hop
+
+For PCs whose routers will not let them connect directly, the relay can have a UDP hop: a second small container, on Azure Container Instances, that passes UDP packets between the two. Sessions that would otherwise go through the relay as web traffic then behave like direct ones. It is optional; without it everything else works.
+
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fdavidkozera%2FDeskbridge%2Falpha%2Fazuredeploy-udp.json)
+
+1. Click the button, choose the same resource group and region as the relay, and enter the relay's key (the part of your relay code after the `#`).
+2. On the finished deployment, open **Outputs**. **nextStep** is the command that tells the relay where the hop is; run it in Azure Cloud Shell with the relay's resource group filled in.
+3. The relay itself must be version 1.14.0-alpha.18 or newer.
+
+The hop serves only those who hold the relay's key, and is a second always-on container on your bill. See "The UDP hop" under INTERNET in [README.txt](README.txt). The template is [azuredeploy-udp.json](azuredeploy-udp.json).
+
 What the relay does, what it costs to run and what it cannot see are described under INTERNET in [README.txt](README.txt). The template is [azuredeploy.json](azuredeploy.json).

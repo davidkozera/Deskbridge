@@ -180,8 +180,12 @@ func paintQuality(hdc uintptr, w, h int) {
 
 	route := "Local network"
 	switch {
+	case l.bundled:
+		route = "Internet (relay, with lanes)"
 	case l.relayed:
 		route = "Internet (relay)"
+	case l.viaHop:
+		route = "Internet (relay, UDP)"
 	case l.direct:
 		route = "Internet (direct)"
 	}

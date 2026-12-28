@@ -35,6 +35,9 @@ const MaxInstaller = 100 << 20
 var (
 	apiBase        = "https://api.github.com/repos/" + Repo
 	downloadPrefix = "https://github.com/" + Repo + "/releases/download/"
+	// trusted is the key signatures are checked against: always PublicKey,
+	// except in builds made for testing (see seam_test_build.go).
+	trusted = PublicKey
 )
 
 // Release channels, from the least settled to the most. A PC follows one
@@ -265,7 +268,30 @@ func SignSteamOS(seed []byte, version string, program []byte) string {
 // VerifySteamOS checks that program is the genuine Steam Deck server of
 // that version.
 func VerifySteamOS(version string, program []byte, signature string) error {
-	return verifyMessage(PublicKey, version, steamOSMessage(version, program), signature)
+	return verifyMessage(trusted, version, steamOSMessage(version, program), signature)
+}
+
+// RelayAsset is the relay's file name in a release: the program that runs
+// in the relay's container, for a relay to fetch and restart into (see
+// internal/selfupdate).
+const RelayAsset = "deskbridge-relay"
+
+// relayMessage is what is signed for the relay. Its first line differs
+// from the others', so a signature for one kind of program never passes
+// for another.
+func relayMessage(version string, program []byte) []byte {
+	sum := sha256.Sum256(program)
+	return []byte("Deskbridge update v1 for the relay\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// SignRelay produces the signature file's contents for the relay.
+func SignRelay(seed []byte, version string, program []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(seed), relayMessage(version, program)))
+}
+
+// VerifyRelay checks that program is the genuine relay of that version.
+func VerifyRelay(version string, program []byte, signature string) error {
+	return verifyMessage(trusted, version, relayMessage(version, program), signature)
 }
 
 // Sign produces the signature file's contents. seed is the 32-byte private
@@ -278,7 +304,7 @@ var ErrBadSignature = errors.New("the update is not signed by Deskbridge's publi
 
 // Verify checks that installer is the genuine setup program for version.
 func Verify(version string, installer []byte, signature string) error {
-	return verifyWith(PublicKey, version, installer, signature)
+	return verifyWith(trusted, version, installer, signature)
 }
 
 func verifyWith(publicKey, version string, installer []byte, signature string) error {
@@ -307,7 +333,13 @@ type Release struct {
 	sigURL       string
 	deckURL      string // the Steam Deck server and its signature, if the version has them
 	deckSigURL   string
+	relayURL     string // the relay and its signature, if the version has them
+	relaySigURL  string
 }
+
+// HasRelay reports whether the version includes a relay that can be
+// fetched.
+func (r Release) HasRelay() bool { return r.relayURL != "" && r.relaySigURL != "" }
 
 // HasSteamOS reports whether the version includes a Steam Deck server.
 func (r Release) HasSteamOS() bool { return r.deckURL != "" && r.deckSigURL != "" }
@@ -376,6 +408,10 @@ func fromDoc(doc releaseDoc) (Release, error) {
 			r.deckURL = a.URL
 		case SteamOSAsset + ".sig":
 			r.deckSigURL = a.URL
+		case RelayAsset:
+			r.relayURL = a.URL
+		case RelayAsset + ".sig":
+			r.relaySigURL = a.URL
 		}
 	}
 	if r.installerURL == "" || r.sigURL == "" {
@@ -484,4 +520,24 @@ func DownloadSteamOS(ctx context.Context, r Release) (program []byte, signature 
 		return nil, "", err
 	}
 	return program, signature, nil
+}
+
+// DownloadRelay fetches a release's relay and its signature, and checks
+// the one against the other.
+func DownloadRelay(ctx context.Context, r Release) (program []byte, err error) {
+	if !r.HasRelay() {
+		return nil, errors.New("version " + r.Version + " has no relay to fetch")
+	}
+	sig, err := get(ctx, r.relaySigURL, 4096)
+	if err != nil {
+		return nil, fmt.Errorf("downloading the signature: %w", err)
+	}
+	program, err = get(ctx, r.relayURL, MaxInstaller)
+	if err != nil {
+		return nil, fmt.Errorf("downloading the relay: %w", err)
+	}
+	if err := VerifyRelay(r.Version, program, string(bytes.TrimSpace(sig))); err != nil {
+		return nil, err
+	}
+	return program, nil
 }

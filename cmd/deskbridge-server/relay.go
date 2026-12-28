@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 
+	"deskbridge/internal/bundle"
+	"deskbridge/internal/recorder"
 	"deskbridge/internal/relay"
 )
 
@@ -37,6 +39,10 @@ var (
 	relayNow   relaySettings
 	relayStop  context.CancelFunc
 	relayServe func(net.Conn)
+
+	// bundles keeps the extra connections of a client that comes through
+	// the relay as several connections acting as one (internal/bundle).
+	bundles bundle.Lot
 )
 
 func relayPath() string {
@@ -131,6 +137,12 @@ func runRelay() {
 			if now != last { // not a line for every retry
 				log.Print(now)
 				last = now
+				// For the record: how the relay has been keeping.
+				if connected {
+					recorder.Note("relay: connected (%d times since this server started)", relay.Connects.Load())
+				} else {
+					recorder.Note("relay: connection lost (%s); trying again", note)
+				}
 			}
 		})
 	}()

@@ -254,6 +254,9 @@ type link struct {
 
 	relayed     bool                   // it goes through the relay rather than straight to the server
 	direct      bool                   // it is a direct connection that took over from a relayed one (see direct.go)
+	viaHop      bool                   // ... which goes by way of the relay's UDP hop, not straight there
+	bundled     bool                   // it goes through the relay as several connections acting as one (internal/bundle)
+	hop         atomic.Pointer[[]byte] // what the server last said of the relay's UDP hop (proto.MsgHop)
 	directOffer chan []byte            // the server's answer when asked for a direct connection
 	relayInfo   atomic.Pointer[string] // "id\naddress": how the server says it can be reached through a relay
 	relayTold   bool                   // UI thread: this client has told it which relay to use
@@ -1706,9 +1709,12 @@ func receiver(l *link) {
 				l.linkKbit.Store(int64(binary.LittleEndian.Uint32(p)))
 				l.linkMs.Store(int32(binary.LittleEndian.Uint16(p[4:])))
 			}
+		case proto.MsgHop:
+			at := append([]byte(nil), p...)
+			l.hop.Store(&at)
 		case proto.MsgDirectOffer:
 			select {
-			case l.directOffer <- p:
+			case l.directOffer <- append([]byte(nil), p...):
 			default:
 			}
 		case proto.MsgWakeInfo:

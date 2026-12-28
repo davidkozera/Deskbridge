@@ -87,9 +87,17 @@ func checkServers() {
 		}
 	}
 	before := savedServers.Load()
+	relayAt, relayWith := relayAddress, relayKey
 	go func() {
 		defer checking.Store(false)
 		var wg sync.WaitGroup
+		// And the internet relay, which is looked after from here too
+		// (see relayupdate.go).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			askRelay(relayAt, relayWith)
+		}()
 		for i := range list {
 			wg.Add(1)
 			go func(o *savedServer) {

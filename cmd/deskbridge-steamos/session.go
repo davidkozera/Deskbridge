@@ -35,10 +35,12 @@ import (
 	"deskbridge/internal/pace"
 	"deskbridge/internal/proto"
 	"deskbridge/internal/recorder"
+	"deskbridge/internal/relay"
 	"deskbridge/internal/resume"
 	"deskbridge/internal/tilecache"
 	"deskbridge/internal/update"
 	"deskbridge/internal/wake"
+	"net/netip"
 )
 
 const tile = 64
@@ -206,6 +208,21 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	if err != nil {
 		return
 	}
+	// A client's connection through the relay may be several acting as
+	// one (see internal/bundle): an extra one is kept for its main one,
+	// and the main one gathers those kept for it.
+	var lanesFrom net.Conn = nc
+	switch role {
+	case proto.RoleLane:
+		bundles.Park(tc)
+		return
+	case proto.RoleBundle:
+		taken, err := bundles.Claim(tc)
+		if err != nil {
+			return
+		}
+		lanesFrom = taken
+	}
 	c := proto.NewConn(tc)
 	if role == proto.RoleMaintenance {
 		serveMaintenance(c, tc, remote)
@@ -225,13 +242,19 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	if _, relayed := nc.(farConn); relayed {
 		s.far = true
 	}
-	if direct.HasLanes(nc) {
+	if direct.HasLanes(lanesFrom) {
 		s.far = true
-		ids := direct.TakeLanes(c, nc)
+		ids := direct.TakeLanes(c, lanesFrom)
 		if st, ok := nc.(interface{ Stats() *direct.Stats }); ok {
 			s.road = st.Stats()
 		}
-		s.note("a direct connection, with %d lanes beside the main stream", len(ids))
+		how := "a direct connection"
+		if role == proto.RoleBundle {
+			how = "a connection through the relay"
+		} else if v, ok := nc.(interface{ ViaHop() bool }); ok && v.ViaHop() {
+			how = "a connection by way of the relay's UDP hop"
+		}
+		s.note("%s, with %d lanes beside the main stream", how, len(ids))
 	}
 
 	sessMu.Lock()
@@ -264,7 +287,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	refreshFPS()
 
 	c.Send(proto.MsgNotice, false, notice(proto.NoticeVersion, versionShown))
-	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes})
+	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle})
 	c.Send(proto.MsgSession, false, s.token[:])
 	c.Send(proto.MsgRelayInfo, true, relayInfo())
 	// No addresses: a Steam Deck cannot be woken over the network. Saying
@@ -279,13 +302,26 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 // the relay (see internal/direct): it opens a door for the client, says
 // where, and waits a short while for it to come through. What comes
 // through is served as any connection is, password check and all.
-func (s *session) directFor(p []byte) {
+//
+// A client that asks with MsgDirectHop can also come by way of the relay's
+// UDP hop (see internal/hop), for when the two cannot reach each other:
+// the door is then made known to the hop as well, and the client told
+// where the hop is. Such a client may ask for the hop alone.
+func (s *session) directFor(p []byte, viaHop bool) {
 	if !s.direct.CompareAndSwap(false, true) {
 		return
 	}
 	defer s.direct.Store(false)
+	only := false
+	if viaHop {
+		if len(p) == 0 {
+			s.c.Send(proto.MsgDirectOffer, true, nil)
+			return
+		}
+		only, p = p[0]&1 != 0, p[1:]
+	}
 	client := direct.DecodeAddrs(p)
-	if len(client) == 0 || s.tries.Add(1) > 4 {
+	if (len(client) == 0 && !only) || s.tries.Add(1) > 6 {
 		s.c.Send(proto.MsgDirectOffer, true, nil)
 		return
 	}
@@ -299,7 +335,28 @@ func (s *session) directFor(p []byte) {
 		s.c.Send(proto.MsgDirectOffer, true, nil)
 		return
 	}
-	h.Punch(ctx, client)
+	hopped := false
+	if viaHop {
+		relayMu.Lock()
+		key := relayNow.key
+		relayMu.Unlock()
+		look, done := context.WithTimeout(ctx, 3*time.Second)
+		hp, ok := direct.HopAt(look, relay.UDP(), key)
+		done()
+		if ok {
+			h.Via(hp)
+			s.c.Send(proto.MsgHop, false, direct.EncodeAddrs([]netip.AddrPort{hp.Addr}))
+			hopped = true
+		}
+	}
+	if only && !hopped {
+		h.Close()
+		s.c.Send(proto.MsgDirectOffer, true, nil)
+		return
+	}
+	if !only {
+		h.Punch(ctx, client)
+	}
 	if s.c.Send(proto.MsgDirectOffer, true, h.Offer.Encode()) != nil {
 		h.Close()
 		return
@@ -309,7 +366,11 @@ func (s *session) directFor(p []byte) {
 		log.Printf("%s: the client did not get through directly (%v); staying on the relay", s.remote, err)
 		return
 	}
-	log.Printf("%s: connected directly from %s", s.remote, conn.RemoteAddr())
+	if v, ok := conn.(interface{ ViaHop() bool }); ok && v.ViaHop() {
+		log.Printf("%s: connected by way of the relay's UDP hop", s.remote)
+	} else {
+		log.Printf("%s: connected directly from %s", s.remote, conn.RemoteAddr())
+	}
 	cancel()
 	s.again(conn) // until that connection ends
 }
@@ -500,7 +561,9 @@ func (s *session) inputLoop() {
 				s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "That shortcut belongs to Windows; a Steam Deck has no equivalent. Restart and Shut down work."))
 			}
 		case proto.MsgDirect:
-			go s.directFor(p)
+			go s.directFor(p, false)
+		case proto.MsgDirectHop:
+			go s.directFor(p, true)
 		case proto.MsgWake:
 			// A PC on this network is asleep and the client cannot reach
 			// it to wake it; this one can.
