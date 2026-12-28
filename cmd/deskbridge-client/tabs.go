@@ -225,6 +225,7 @@ func activate(tb *tab, byPerson bool) {
 		}
 	}
 	refreshPane()
+	homeRefresh() // the home screen asks after the saved PCs only while it is on show
 }
 
 // showInPane fills the connection boxes with a tab's connection.
@@ -359,7 +360,21 @@ func closeTab(tb *tab) {
 
 // stepTab switches to the next or previous tab, wrapping round.
 func stepTab(forward bool) {
-	if len(tabs) < 2 || active == nil {
+	if active == nil {
+		// From the Home tab: to the first connection, or the last.
+		if n := len(tabs); n > 0 {
+			to := tabs[0]
+			if !forward {
+				to = tabs[n-1]
+			}
+			activate(to, true)
+			if cur.Load() != nil {
+				pSetFocus.Call(hView)
+			}
+		}
+		return
+	}
+	if len(tabs) < 2 {
 		return
 	}
 	for i, tb := range tabs {
@@ -836,6 +851,7 @@ var (
 	// What the pointer is over, so that it can light up: a tab (-1 for
 	// none), that tab's x, or one of the icons.
 	hotTab   = -1
+	hotHome  bool // ... or the Home tab
 	hotClose bool
 	hotIcon  int
 	tracking bool
@@ -846,6 +862,7 @@ var (
 // stripParts is where things are along the strip, in pixels.
 type stripParts struct {
 	width, tabW int
+	homeX       int // where the Home tab starts; it ends where the first tab starts
 	tabsX       int // where the first tab starts
 	barsX       int // where the signal bars, "Send", "Full screen" and the pin start
 	sendX       int
@@ -862,6 +879,10 @@ func stripGeometry() stripParts {
 		g.tabsX = sc(stripGripWidth)
 		g.pinX = max(g.width-sc(stripPinWidth), 0)
 	}
+	// The Home tab comes first, always: it is the "Your PCs" screen, and
+	// cannot be closed or moved.
+	g.homeX = g.tabsX
+	g.tabsX += sc(stripHomeWidth)
 	g.fullX = max(g.pinX-sc(stripFullWidth), 0)
 	g.sendX = max(g.fullX-sc(stripSendWidth), 0)
 	g.barsX = max(g.sendX-sc(stripBarsWidth), 0)
@@ -882,6 +903,14 @@ func (g stripParts) tabAt(x int) (i int, onClose bool) {
 	return i, x >= (i+1)*g.tabW-sc(tabCloseWidth)
 }
 
+// homeAt says whether x pixels along the strip is on the Home tab.
+func (g stripParts) homeAt(x int) bool {
+	return x >= g.homeX && x < g.tabsX && g.iconAt(x) == iconNone
+}
+
+// stripHomeWidth is how wide the Home tab is, at 96 dpi.
+const stripHomeWidth = 92
+
 // iconAt says which of the things at the ends of the strip is x pixels
 // along it.
 func (g stripParts) iconAt(x int) int {
@@ -894,7 +923,7 @@ func (g stripParts) iconAt(x int) int {
 		return iconSend
 	case x >= g.barsX:
 		return iconBars
-	case fullscreen && x < g.tabsX:
+	case fullscreen && x < g.homeX:
 		return iconGrip
 	}
 	return iconNone
@@ -903,15 +932,16 @@ func (g stripParts) iconAt(x int) int {
 // stripHover works out what the pointer, x along the strip, is over; and
 // has the strip redrawn if that changed. Off the strip is x < 0.
 func stripHover(x int) {
-	tabAt, closeAt, icon := -1, false, iconNone
+	tabAt, closeAt, icon, home := -1, false, iconNone, false
 	if x >= 0 {
 		g := stripGeometry()
 		if icon = g.iconAt(x); icon == iconNone {
 			tabAt, closeAt = g.tabAt(x)
+			home = g.homeAt(x)
 		}
 	}
-	if tabAt != hotTab || closeAt != hotClose || icon != hotIcon {
-		hotTab, hotClose, hotIcon = tabAt, closeAt, icon
+	if tabAt != hotTab || closeAt != hotClose || icon != hotIcon || home != hotHome {
+		hotTab, hotClose, hotIcon, hotHome = tabAt, closeAt, icon, home
 		pInvalidateRect.Call(hTabs, 0, 0)
 	}
 }
@@ -958,7 +988,7 @@ func dragTab(x int) {
 // screen stay reachable; in the middle unless it has been moved along.
 func barSpan(cw int) (x, w int) {
 	ends := stripGripWidth + stripBarsWidth + stripSendWidth + stripFullWidth + stripPinWidth
-	w = min(max(len(tabs)*sc(160)+sc(ends), sc(460)), cw*8/10)
+	w = min(max(len(tabs)*sc(160)+sc(ends+stripHomeWidth), sc(460)), cw*8/10)
 	return min(max((cw-w)/2+barOffset, 0), max(cw-w, 0)), w
 }
 
@@ -1210,6 +1240,10 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 				toggleQuality()
 			}
 		default:
+			if g.homeAt(x) {
+				goHome()
+				return 0
+			}
 			if i, onClose := g.tabAt(x); i >= 0 {
 				if tb := tabs[i]; onClose {
 					closeTab(tb)
@@ -1288,6 +1322,29 @@ func paintTabs(h uintptr) {
 	fillRect(hdc, 0, 0, g.width, height, look.strip)
 	if band > 0 {
 		fillRect(hdc, 0, bottom, g.width, height, look.surface)
+	}
+	// The Home tab, first and always: in front whenever no connection is.
+	{
+		x, right := g.homeX, g.tabsX
+		mid, ink := (top+bottom)/2, look.text
+		switch {
+		case active == nil && fullscreen:
+			roundRect(hdc, x, top, right-sc(2), bottom, sc(6), look.surface, look.surface)
+		case active == nil:
+			roundRect(hdc, x, top, right-sc(2), bottom+sc(8), sc(7), look.surface, look.surface)
+			fillRect(hdc, x, bottom, right-sc(2), height, look.surface)
+		case hotHome:
+			roundRect(hdc, x, top, right-sc(2), bottom-band, sc(6), look.hover, look.hover)
+			mid -= sc(1)
+		default:
+			ink = look.muted
+			mid -= sc(1)
+			if len(tabs) > 0 && tabs[0] != active && hotTab != 0 {
+				fillRect(hdc, right-sc(1), top+sc(8), right-sc(1)+1, bottom-sc(10), look.line)
+			}
+		}
+		glyph(hdc, hFontIcon, iconHome, x+sc(8), mid-sc(11), x+sc(30), mid+sc(11), ink)
+		drawText(hdc, "Home", x+sc(34), mid-sc(12), right-sc(8), mid+sc(12), ink, dtSingle|dtVCentre|dtNoPrefix)
 	}
 	w := g.tabW
 	for i, tb := range tabs {

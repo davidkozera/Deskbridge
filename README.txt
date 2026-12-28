@@ -104,7 +104,8 @@ INTERNET
      by there. That is all the setting up a server needs.
 
   Which PCs are ready (1.14.0-alpha.22). While a relay code is set,
-  each card under "Your PCs" says in the corner of its picture
+  each card under "Your PCs" says, on a line below whether its PC is
+  online (there from 1.14.0-alpha.23; in the corner before),
   "Relay ready" (in green) or "Relay not set up". Ready means step 3 is
   done for that PC on this client, so its connection will work away
   from its network. It does not say the PC is switched on. Not set up
@@ -893,6 +894,14 @@ USING THE CLIENT
   in the server's folder (C:\Program Files\Deskbridge).
 
   SEVERAL CONNECTIONS AT ONCE
+  The Home tab (1.14.0-alpha.23). The strip of tabs is always there,
+  and its first tab, Home, is the "Your PCs" screen with a card for
+  each saved PC. Click it at any time to get back to the cards without
+  closing anything: the connections stay open behind it, at their
+  background rate, and click a card to open another or to go to the
+  one already open. Home cannot be closed or dragged elsewhere. From
+  full screen, clicking Home on the toolbar leaves full screen first.
+
   Each connection has a tab in the strip above the remote screen,
   labelled with its connection name and a dot: green when connected,
   amber while connecting, grey when not connected, and your accent

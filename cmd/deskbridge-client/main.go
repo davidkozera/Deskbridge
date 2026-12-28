@@ -834,7 +834,7 @@ func layout() {
 	// showBar).
 	y, takeY := 0, sc(8)
 	switch {
-	case len(tabs) > 0 && !fullscreen:
+	case !fullscreen: // (always: the Home tab is there even with nothing open)
 		y = sc(tabsHeight)
 		takeY += y
 		shapeStrip(max(cw-x, 0), y)

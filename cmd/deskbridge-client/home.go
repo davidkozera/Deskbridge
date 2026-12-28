@@ -34,7 +34,7 @@ const (
 
 	thumbW, thumbH = 320, 180 // the most a kept picture measures
 
-	cardW, cardH = 240, 204 // a card, at 96 dpi
+	cardW        = 240 // a card, at 96 dpi (its height is cardH)
 	cardGap      = 18
 	cardPictureH = 135
 	homeMargin   = 36
@@ -59,7 +59,34 @@ var (
 	thumbTick   int
 )
 
-func homeShown() bool { return len(tabs) == 0 && !fullscreen }
+// homeShown reports whether the home screen ("Your PCs") is what the
+// view shows: it is whenever the Home tab is in front, which is whenever
+// no connection's tab is (see goHome).
+func homeShown() bool { return active == nil && !fullscreen }
+
+// cardH is how tall a card is, at 96 dpi: with a line more while a relay
+// code is set, for whether its PC is ready for the relay.
+func cardH() int {
+	if relayAddress != "" {
+		return 224
+	}
+	return 204
+}
+
+// goHome brings the Home tab to the front, leaving every connection
+// open behind it.
+func goHome() {
+	if fullscreen {
+		toggleFullscreen() // (the home screen is not shown full screen)
+	}
+	if active != nil {
+		activate(nil, false)
+	}
+	homeHot = -1
+	homeRefresh()
+	transferChanged()
+	pInvalidateRect.Call(hView, 0, 0)
+}
 
 func thumbPath(name string) string {
 	path := settingsPath()
@@ -279,8 +306,8 @@ func homeGrid(cw int) (cols, left, top int) {
 func cardRect(i, cw int) (l, t, r, b int) {
 	cols, left, top := homeGrid(cw)
 	l = left + (i%cols)*sc(cardW+cardGap)
-	t = top + (i/cols)*sc(cardH+cardGap)
-	return l, t, l + sc(cardW), t + sc(cardH)
+	t = top + (i/cols)*sc(cardH()+cardGap)
+	return l, t, l + sc(cardW), t + sc(cardH())
 }
 
 // cardAt is the card at a place in the view, or -1.
@@ -323,7 +350,7 @@ func homeMouse(message, wParam, lParam uintptr) bool {
 		pGetClientRect.Call(hView, uintptr(unsafe.Pointer(&rc)))
 		cols, _, _ := homeGrid(int(rc.right))
 		rows := (len(computers) + cols - 1) / cols
-		most := max(sc(homeHeadH)+rows*sc(cardH+cardGap)+sc(12)-int(rc.bottom), 0)
+		most := max(sc(homeHeadH)+rows*sc(cardH()+cardGap)+sc(12)-int(rc.bottom), 0)
 		homeScroll = min(max(homeScroll-int(int16(wParam>>16))*sc(60)/120, 0), most)
 		homeHot = -1
 		pInvalidateRect.Call(hView, 0, 0)
@@ -453,18 +480,16 @@ func paintHome(screen uintptr, cw, ch int) {
 			disc(hdc, l+sc(17), ty+sc(34), sc(4), dot)
 			drawText(hdc, state, l+sc(28), ty+sc(24), r-sc(12), ty+sc(44), look.muted, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 		}
-		// Whether it can be reached through the internet relay, in the
-		// top corner of its picture (only when this client has a relay
+		// Whether it can be reached through the internet relay, on a
+		// line of its own below that (only when this client has a relay
 		// code: without one, no PC can).
 		if relayAddress != "" {
-			words, ink, wide := "Relay not set up", look.muted, sc(124)
+			words, ink := "Relay not set up", look.muted
 			if relayReady(c) {
-				words, ink, wide = "Relay ready", look.good, sc(100)
+				words, ink = "Relay ready", look.good
 			}
-			wide = min(wide, pr-pl-sc(12))
-			roundRect(hdc, pr-sc(6)-wide, pt+sc(6), pr-sc(6), pt+sc(26), sc(4), look.surface, look.surface)
-			glyph(hdc, hFontIconSmall, iconGlobe, pr-sc(6)-wide+sc(3), pt+sc(6), pr-sc(6)-wide+sc(21), pt+sc(26), ink)
-			drawText(hdc, words, pr-sc(6)-wide+sc(23), pt+sc(6), pr-sc(10), pt+sc(26), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
+			glyph(hdc, hFontIconSmall, iconGlobe, l+sc(8), ty+sc(44), l+sc(26), ty+sc(64), ink)
+			drawText(hdc, words, l+sc(28), ty+sc(44), r-sc(12), ty+sc(64), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 		}
 		if where != "" && hot {
 			// On the card pointed at, the address shows in the corner of
