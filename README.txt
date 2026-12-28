@@ -965,6 +965,16 @@ USING THE CLIENT
     control" button sits at the top of the remote screen (in full
     screen too). Whatever the other PC was holding down is let go when
     control passes.
+  - Each connected tab shows, in a small badge after the name, how many
+    PCs are connected to that remote PC (1 when it is only you). Point
+    at the number and it names them, each by its own computer name,
+    marking this PC and, when there are several, the one in control.
+    New in 1.14.0-alpha.21. It needs both ends at that version or
+    newer: a server older than that sends no count, so its tab has no
+    badge, and a client older than that is listed by its address
+    instead of its name. A tab too narrow to fit the badge leaves it
+    out. (A Steam Deck or Raspberry Pi lets every connected PC use the
+    mouse and keyboard, so nobody there is marked as in control.)
   - Each PC chooses which of the remote PC's displays it shows, and has
     its own frame rate, quality and sound. Every PC with sound ticked
     hears it.

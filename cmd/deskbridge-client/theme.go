@@ -646,11 +646,15 @@ var pGetStockObject = gdi32.NewProc("GetStockObject")
 var (
 	hTip    uintptr
 	tipText = map[string]*uint16{} // kept, because the tooltips hold on to them
-	tipsNow [4]struct {
+	tipsNow [4 + tabTips]struct {
 		area rect
 		text string
 	}
 )
+
+// tabTips is how many tabs can have a tooltip over their badge (the
+// first so many along the strip).
+const tabTips = 24
 
 // toolInfo describes one area a tooltip belongs to.
 type toolInfo struct {
@@ -669,6 +673,9 @@ func makeTips() {
 	const topmost, popup, alwaysTip, noPrefix = 0x8, 0x80000000, 0x1, 0x2
 	hTip, _, _ = pCreateWindowEx.Call(topmost, uintptr(unsafe.Pointer(u16ptr("tooltips_class32"))), 0,
 		popup|alwaysTip|noPrefix, 0, 0, 0, 0, hMain, 0, inst, 0)
+	// A widest width, which is also what lets a tooltip run to several
+	// lines (the list of who is connected does).
+	pSendMessage.Call(hTip, 0x0418, 0, uintptr(sc(420))) // TTM_SETMAXTIPWIDTH
 }
 
 // placeTips keeps the tooltips of the strip's icons over the icons, and
@@ -689,7 +696,7 @@ func placeTips() {
 	if barPinned {
 		pin = "Let this toolbar hide again"
 	}
-	want := [4]struct {
+	want := [4 + tabTips]struct {
 		area rect
 		text string
 	}{
@@ -697,6 +704,14 @@ func placeTips() {
 		{span(g.sendX, g.fullX), "Send to remote PC"},
 		{span(g.fullX, g.pinX), full},
 		{span(g.pinX, g.width), pin}, // no width at all unless in full screen
+	}
+	// Over each tab's badge: who is connected to that PC. A tab with no
+	// badge keeps its tooltip, with no area to show it over.
+	for i := 0; i < tabTips; i++ {
+		want[4+i].text = "-"
+		if from, to, ok := badgeSpan(i, g); ok {
+			want[4+i].area, want[4+i].text = span(from, to), badgeTip(tabs[i])
+		}
 	}
 	for i, t := range want {
 		was := tipsNow[i]

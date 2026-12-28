@@ -285,10 +285,11 @@ type link struct {
 	// With several PCs connected to the same server, one of them has its
 	// mouse and keyboard. (A server older than 1.8.0 serves one PC at a
 	// time and never says, so a connection starts out in control.)
-	inControl  atomic.Bool            // this PC is the one
-	controller atomic.Pointer[string] // otherwise, the name of the PC that is
-	pointer    atomic.Uint64          // while watching, where the remote pointer is: x, y<<16, visible<<32
-	clipSeq    atomic.Uint32          // this PC's clipboard, numbered, when it stopped being in control
+	inControl  atomic.Bool                    // this PC is the one
+	clients    atomic.Pointer[[]proto.Client] // who is connected to the PC, if it has said
+	controller atomic.Pointer[string]         // otherwise, the name of the PC that is
+	pointer    atomic.Uint64                  // while watching, where the remote pointer is: x, y<<16, visible<<32
+	clipSeq    atomic.Uint32                  // this PC's clipboard, numbered, when it stopped being in control
 
 	peer *winclip.Peer // this connection's side of clipboard sharing; nil if unavailable
 
@@ -1681,6 +1682,14 @@ func receiver(l *link) {
 			if len(p) >= 1 {
 				l.features.Store(uint32(p[0]))
 			}
+			if len(p) >= 2 && p[1]&proto.Feat2Clients != 0 {
+				sayWhoIAm(l) // and it will say who is connected
+			}
+		case proto.MsgClients:
+			if list, ok := proto.DecodeClients(p); ok {
+				l.clients.Store(&list)
+				pPostMessage.Call(hMain, wmClients, l.id, 0)
+			}
 		case proto.MsgSession:
 			if len(p) == 16 {
 				var t resume.Token
@@ -1990,6 +1999,10 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmRecord:
 		recordCollected()
+		return 0
+	case wmClients: // (the badge on its tab, and what pointing at it says)
+		pInvalidateRect.Call(hTabs, 0, 0)
+		placeTips()
 		return 0
 	case wmHome:
 		if homeShown() {

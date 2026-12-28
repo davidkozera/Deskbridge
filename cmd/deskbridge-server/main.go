@@ -132,8 +132,12 @@ type session struct {
 	done        chan struct{}
 	once        sync.Once
 
-	remote string   // the client's address, for messages
-	peer   clipPeer // its side of copy and paste
+	remote string // the client's address, for messages
+	// What the client has said of itself (proto.MsgIAm): a number it
+	// made up when it started, and its PC's name. Guarded by sessMu.
+	instance   [8]byte
+	clientName string
+	peer       clipPeer // its side of copy and paste
 
 	// The part of the desktop this client is shown (one display, or all
 	// of them), in desktop coordinates. Its mouse positions are relative
@@ -399,7 +403,8 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	addSession(s)
 	log.Printf("%s: connected", remote)
 	s.note("connected")
-	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle})
+	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle,
+		proto.Feat2Clients})
 	s.c.Send(proto.MsgSession, false, s.token[:])
 	s.c.Send(proto.MsgRelayInfo, true, relayInfo())
 	s.c.Send(proto.MsgWakeInfo, true, wake.Encode(wake.LocalAddresses()))
@@ -743,6 +748,16 @@ func inputLoop(s *session, peer clipPeer) {
 		case proto.MsgRefresh:
 			s.refresh.Store(true)
 			s.note("the client asked for the whole picture again")
+		case proto.MsgIAm:
+			// Which client this is, for telling every client who is
+			// connected (see announceClients).
+			if len(p) >= 8 && len(p) <= 8+200 {
+				sessMu.Lock()
+				copy(s.instance[:], p[:8])
+				s.clientName = proto.CleanName(p[8:])
+				sessMu.Unlock()
+				announceClients()
+			}
 		case proto.MsgRecordGet:
 			go sendRecord(s)
 		case proto.MsgMouseMove:
