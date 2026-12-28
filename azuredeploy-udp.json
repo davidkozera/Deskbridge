@@ -1,0 +1,120 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "The Deskbridge relay's UDP hop on Azure Container Instances: one small container that passes UDP packets between a Deskbridge client and server that cannot reach each other directly. It is an addition to the relay (azuredeploy.json), which must already be running, and it needs the relay's key. See INTERNET in README.txt."
+  },
+  "parameters": {
+    "name": {
+      "type": "string",
+      "defaultValue": "deskbridge-hop",
+      "minLength": 2,
+      "maxLength": 40,
+      "metadata": {
+        "description": "Name of the container group."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region. Best the same region as the relay, and near you."
+      }
+    },
+    "image": {
+      "type": "string",
+      "defaultValue": "ghcr.io/davidkozera/deskbridge-relay:alpha",
+      "metadata": {
+        "description": "The relay's container image (the hop is the same program). It must be publicly readable, and version 1.14.0-alpha.18 or newer: 'alpha' is the newest test build."
+      }
+    },
+    "relayKey": {
+      "type": "securestring",
+      "minLength": 16,
+      "maxLength": 200,
+      "metadata": {
+        "description": "The relay's key: the part of your relay code after the # sign. The hop serves only those who hold it."
+      }
+    },
+    "dnsLabel": {
+      "type": "string",
+      "defaultValue": "[concat('deskbridge-hop-', uniqueString(resourceGroup().id))]",
+      "minLength": 3,
+      "maxLength": 63,
+      "metadata": {
+        "description": "First part of the hop's internet name. It must be unique within the region."
+      }
+    },
+    "port": {
+      "type": "int",
+      "defaultValue": 47700,
+      "minValue": 1024,
+      "maxValue": 65535,
+      "metadata": {
+        "description": "The UDP port the hop listens on."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ContainerInstance/containerGroups",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('name')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "osType": "Linux",
+        "restartPolicy": "Always",
+        "ipAddress": {
+          "type": "Public",
+          "dnsNameLabel": "[parameters('dnsLabel')]",
+          "ports": [
+            {
+              "protocol": "UDP",
+              "port": "[parameters('port')]"
+            }
+          ]
+        },
+        "containers": [
+          {
+            "name": "hop",
+            "properties": {
+              "image": "[parameters('image')]",
+              "ports": [
+                {
+                  "protocol": "UDP",
+                  "port": "[parameters('port')]"
+                }
+              ],
+              "environmentVariables": [
+                {
+                  "name": "DESKBRIDGE_RELAY_KEY",
+                  "secureValue": "[parameters('relayKey')]"
+                },
+                {
+                  "name": "DESKBRIDGE_RELAY_UDP_LISTEN",
+                  "value": "[string(parameters('port'))]"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": 0.5,
+                  "memoryInGB": 0.5
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "outputs": {
+    "udpHop": {
+      "type": "string",
+      "value": "[concat(reference(resourceId('Microsoft.ContainerInstance/containerGroups', parameters('name'))).ipAddress.fqdn, ':', string(parameters('port')))]"
+    },
+    "nextStep": {
+      "type": "string",
+      "value": "[concat('Tell the relay where the hop is: az containerapp update --name deskbridge-relay --resource-group <the relay''s group> --set-env-vars DESKBRIDGE_RELAY_UDP=', reference(resourceId('Microsoft.ContainerInstance/containerGroups', parameters('name'))).ipAddress.fqdn, ':', string(parameters('port')))]"
+    }
+  }
+}

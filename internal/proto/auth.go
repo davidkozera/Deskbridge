@@ -73,6 +73,14 @@ var ErrNoMaintenance = errors.New("the server does not take maintenance connecti
 const (
 	RoleClient      = "client"
 	RoleMaintenance = "maintenance"
+
+	// A client connection may also be several connections acting as one
+	// (see internal/bundle): RoleLane is one of the extra ones, RoleBundle
+	// the main one, which is otherwise a client connection. A server that
+	// does not know these roles takes them for a wrong password, so they
+	// are only used with one that has said it does (FeatBundle).
+	RoleLane   = "lane"
+	RoleBundle = "bundle"
 )
 
 // refusal is what a server answers to a wrong password. Servers before
@@ -97,7 +105,7 @@ func ServerHandshake(nc net.Conn, cfg *tls.Config, key []byte) (*tls.Conn, strin
 		return nil, "", err
 	}
 	role := ""
-	for _, r := range []string{RoleClient, RoleMaintenance} {
+	for _, r := range []string{RoleClient, RoleMaintenance, RoleLane, RoleBundle} {
 		if hmac.Equal(got, proof(key, r, ekm)) {
 			role = r
 		}

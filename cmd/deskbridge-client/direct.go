@@ -10,16 +10,19 @@ package main
 // If a direct path can be made, a second connection is made over it, with
 // the password checked as always, and the tab changes over to it; the
 // relayed one is then let go. If it cannot (some routers do not allow
-// it), nothing changes and nothing is said: the relay goes on being used.
+// it), the next best is tried: by way of the relay's UDP hop, if the relay
+// has one, and failing that through the relay as several connections
+// acting as one, so that sound and typing do not wait behind the picture
+// (see internal/upgrade). If none of it can be done, nothing changes and
+// nothing is said: the relayed connection goes on being used.
 
 import (
 	"context"
-	"deskbridge/internal/recorder"
-	"io"
 	"time"
 
-	"deskbridge/internal/direct"
 	"deskbridge/internal/proto"
+	"deskbridge/internal/recorder"
+	"deskbridge/internal/upgrade"
 )
 
 const wmDirect = wmApp + 28 // main: a direct connection is ready to take a tab over
@@ -33,16 +36,23 @@ type directResult struct {
 
 var directResults = make(chan *directResult, 8)
 
-// tryDirect starts arranging a direct connection for a tab's relayed
-// connection. UI thread.
+// tryDirect starts looking for a better connection for a tab's relayed
+// one (see internal/upgrade): straight to the server, or by way of the
+// relay's UDP hop, or through the relay as several connections acting as
+// one. UI thread.
 func tryDirect(tb *tab) {
 	old := tb.l
-	if old == nil || !old.relayed {
+	if old == nil || !old.relayed || old.bundled {
 		return
 	}
-	if i := findComputer(tb.target.name); i >= 0 && computers[i].relayOnly {
-		return // set to go through the relay always: no direct path is looked for
+	relayOnly := false
+	if i := findComputer(tb.target.name); i >= 0 {
+		// Set to go through the relay always: never straight there. (By
+		// the relay's UDP hop, or with lanes through the relay, it still
+		// goes through the relay.)
+		relayOnly = computers[i].relayOnly
 	}
+	rt := routeTo(tb.target.name, tb.target.host, tb.target.port)
 	nextLinkID++
 	id, tabID, t := nextLinkID, tb.id, tb.target
 	go func() {
@@ -52,7 +62,7 @@ func tryDirect(tb *tab) {
 		case <-old.done:
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
 		defer cancel()
 		go func() { // give up if the relayed connection ends meanwhile
 			select {
@@ -61,77 +71,41 @@ func tryDirect(tb *tab) {
 			case <-ctx.Done():
 			}
 		}()
-		find, done := context.WithTimeout(ctx, 4*time.Second)
-		sock, err := direct.Open(find)
-		done()
-		if err != nil {
-			return
+		made := upgrade.Better(ctx, upgrade.Ask{
+			Send: func(typ byte, payload []byte) error {
+				select {
+				case old.out <- [2][]byte{{typ}, payload}:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			Offer: old.directOffer,
+			Hop: func() []byte {
+				if p := old.hop.Load(); p != nil {
+					return *p
+				}
+				return nil
+			},
+			Features:     byte(old.features.Load()),
+			Password:     proto.DeriveKey(t.password),
+			RelayAddress: rt.relayAddress, RelayKey: rt.relayKey, RelayID: rt.relayID,
+			RelayOnly: relayOnly,
+			Note:      func(format string, args ...any) { recorder.Note("tab %q: "+format, append([]any{t.name}, args...)...) },
+		})
+		if made == nil {
+			return // the relayed connection carries on as it is
 		}
-		if len(sock.Addrs) == 0 {
-			sock.Conn.Close()
-			return
+		l := newLink(id, made.Conn, t.name)
+		switch made.Kind {
+		case upgrade.Bundle:
+			l.relayed, l.bundled = true, true
+		case upgrade.Hop:
+			l.direct, l.viaHop = true, true
+		default:
+			l.direct = true
 		}
-		select {
-		case old.out <- [2][]byte{{proto.MsgDirect}, direct.EncodeAddrs(sock.Addrs)}:
-		case <-ctx.Done():
-			sock.Conn.Close()
-			return
-		}
-		// A server older than this, or one that cannot, never answers or
-		// answers with nothing.
-		var offer direct.Offer
-		select {
-		case raw := <-old.directOffer:
-			if offer, err = direct.DecodeOffer(raw); err != nil {
-				sock.Conn.Close()
-				return
-			}
-		case <-time.After(12 * time.Second):
-			sock.Conn.Close()
-			return
-		case <-ctx.Done():
-			sock.Conn.Close()
-			return
-		}
-		dial, done := context.WithTimeout(ctx, 10*time.Second)
-		conn, err := direct.Dial(dial, sock, offer) // closes the socket itself if it fails
-		done()
-		if err != nil {
-			return
-		}
-		// Lanes beside the main stream, for a server that takes them up
-		// (see proto's lanes.go): opened now, joined once the password
-		// has been given.
-		var lanes map[byte]io.ReadWriteCloser
-		if old.features.Load()&proto.FeatLanes != 0 {
-			if lanes, err = direct.OpenLanes(conn); err != nil {
-				recorder.Note("tab %q: the direct connection would not open lanes (%v); staying on the relay", t.name, err)
-				conn.Close()
-				return
-			}
-		}
-		conn.SetDeadline(time.Now().Add(10 * time.Second))
-		tc, err := proto.ClientHandshake(conn, proto.DeriveKey(t.password))
-		if err != nil {
-			conn.Close()
-			return
-		}
-		conn.SetDeadline(time.Time{})
-		pc := proto.NewConn(tc)
-		if lanes != nil {
-			if err := direct.JoinLanes(pc, lanes, 5*time.Second); err != nil {
-				recorder.Note("tab %q: %v; staying on the relay", t.name, err)
-				pc.Close()
-				conn.Close()
-				return
-			}
-		}
-		l := newLink(id, pc, t.name)
-		l.direct = true
-		if st, ok := conn.(interface{ Stats() *direct.Stats }); ok {
-			l.road = st.Stats()
-		}
-		recorder.Note("tab %q: a direct connection is ready, with %d lanes beside the main stream", t.name, len(pc.Lanes()))
+		l.road = made.Road
 		select {
 		case directResults <- &directResult{tab: tabID, from: old.id, l: l}:
 			pPostMessage.Call(hMain, wmDirect, 0, 0)
@@ -190,6 +164,13 @@ func directReady() {
 		if wasFullscreen != fullscreen {
 			toggleFullscreen()
 		}
-		setTabStatus(tb, "Connected to "+tb.target.name+" over the internet, directly.\r\n\r\nClick the remote screen to type on the remote PC. Click in this pane to get your own keyboard back."+videoNote())
+		how := "directly"
+		switch {
+		case res.l.bundled:
+			how = "through the relay, with sound and typing on connections of their own"
+		case res.l.viaHop:
+			how = "by way of the relay's UDP hop"
+		}
+		setTabStatus(tb, "Connected to "+tb.target.name+" over the internet, "+how+".\r\n\r\nClick the remote screen to type on the remote PC. Click in this pane to get your own keyboard back."+videoNote())
 	}
 }

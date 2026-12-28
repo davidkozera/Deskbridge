@@ -31,6 +31,7 @@ func main() {
 	genkey := flag.Bool("genkey", false, "print a new key pair")
 	version := flag.String("version", "", "version the setup program installs")
 	steamos := flag.Bool("steamos", false, "the file is the Steam Deck server, not the Windows setup program")
+	relay := flag.Bool("relay", false, "the file is the relay, not the Windows setup program")
 	flag.Parse()
 
 	if *genkey {
@@ -62,6 +63,9 @@ func main() {
 	check := update.Verify
 	if *steamos {
 		check = update.VerifySteamOS
+	}
+	if *relay {
+		sig, check = update.SignRelay(seed, *version, installer), update.VerifyRelay
 	}
 	if err := check(*version, installer, sig); err != nil {
 		fail("the private key does not match the public key built into Deskbridge (internal/update/key.go)")

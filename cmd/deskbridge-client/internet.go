@@ -53,6 +53,10 @@ type route struct {
 	// relayOnly: the connection is set to go through the relay always, so
 	// the PC's own address is not tried. Only ever set with a relay to use.
 	relayOnly bool
+	// relayAtOnce: the relay is tried at the same moment as the PC's own
+	// address, with no head start for that: for coming back to a
+	// connection that was through the relay when it was lost.
+	relayAtOnce bool
 }
 
 // routeTo fills in a route for a connection of the given name. Runs on the
@@ -122,7 +126,7 @@ func (r route) dial(timeout time.Duration) (nc net.Conn, relayed bool, err error
 			return res.nc, false, nil
 		}
 		localErr = res.err
-	case <-time.After(localHeadStart):
+	case <-time.After(r.headStart()):
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel() // only bounds the attempt; an open connection outlives it
@@ -150,6 +154,15 @@ func (r route) dial(timeout time.Duration) (nc net.Conn, relayed bool, err error
 		}
 	}
 	return nil, false, &routeError{localErr, farErr}
+}
+
+// headStart is how long the PC's own address has to answer before the
+// relay is tried as well.
+func (r route) headStart() time.Duration {
+	if r.relayAtOnce {
+		return 0
+	}
+	return localHeadStart
 }
 
 // describeRouteError says why a server could not be reached, for the pane.

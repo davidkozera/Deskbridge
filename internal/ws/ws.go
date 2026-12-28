@@ -236,9 +236,14 @@ func (c *Conn) frame(op byte, payload []byte) error {
 		b = append(b, mask[:]...)
 		start := len(b)
 		b = append(b, payload...)
-		for i := start; i < len(b); i++ {
-			b[i] ^= mask[(i-start)&3]
-		}
+		xor(b[start:], mask, 0)
+	} else if len(payload) >= 4<<10 {
+		// Nothing to do to the payload: it goes as it is, after the
+		// header, without being copied first.
+		c.wbuf = b[:0]
+		bufs := net.Buffers{b, payload}
+		_, err := bufs.WriteTo(c.nc)
+		return err
 	} else {
 		b = append(b, payload...)
 	}
@@ -364,10 +369,7 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 	n, err := c.br.Read(p)
 	if c.masked {
-		for i := range n {
-			p[i] ^= c.mask[(c.maskPos+i)&3]
-		}
-		c.maskPos = (c.maskPos + n) & 3
+		c.maskPos = xor(p[:n], c.mask, c.maskPos)
 	}
 	c.remain -= int64(n)
 	if n > 0 {
@@ -375,6 +377,30 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// xor masks or unmasks b with a frame's four-byte mask, starting pos bytes
+// into the mask, eight bytes at a time, and returns where in the mask the
+// next byte would start.
+func xor(b []byte, mask [4]byte, pos int) int {
+	for len(b) > 0 && pos&3 != 0 { // up to the start of the mask
+		b[0] ^= mask[pos&3]
+		b, pos = b[1:], pos+1
+	}
+	word := uint64(binary.LittleEndian.Uint32(mask[:]))
+	word |= word << 32
+	for len(b) >= 8 {
+		binary.LittleEndian.PutUint64(b, binary.LittleEndian.Uint64(b)^word)
+		b = b[8:]
+	}
+	for i := range b {
+		b[i] ^= mask[i&3]
+	}
+	return (pos + len(b)) & 3
+}
+
+// Buffered is how many bytes have arrived and not yet been read. With
+// some waiting, a Read will most likely not have to wait.
+func (c *Conn) Buffered() int { return c.br.Buffered() }
 
 // Close says goodbye, if the other end is still listening, and closes.
 func (c *Conn) Close() error {

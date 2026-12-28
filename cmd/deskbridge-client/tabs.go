@@ -57,6 +57,7 @@ type tab struct {
 	reconnecting      bool // attempts keep being made until one works
 	attempt           int
 	everConnected     bool
+	wasFar            bool         // its last connection was across the internet (through the relay, or made from one that was)
 	restoreFullscreen bool         // go back to full screen once reconnected
 	viewNote          string       // shown in place of the remote screen while there is none
 	status            string       // this tab's text for the pane
@@ -475,6 +476,9 @@ func connectTo(tb *tab, auto bool) {
 	nextLinkID++
 	id, tabID, t := nextLinkID, tb.id, tb.target
 	rt := routeTo(t.name, t.host, t.port)
+	// Coming back to a connection that was across the internet: the relay
+	// is tried at once, not after the PC's own address has had its turn.
+	rt.relayAtOnce = auto && tb.wasFar
 	go func() {
 		res := &connectResult{tab: tabID, target: t, auto: auto}
 		// Its own address first; through the relay if that does not answer
@@ -619,6 +623,7 @@ func connectFinished(res *connectResult) {
 	pKillTimer.Call(hMain, timerReconnectBase+tb.id)
 	tb.reconnecting, tb.attempt, tb.viewNote, tb.restoreFullscreen = false, 0, "", false
 	tb.everConnected = true
+	tb.wasFar = l.relayed || l.direct
 	tb.displayRequested, tb.resRequested = false, false
 	tb.watching = false
 	tb.l = l
@@ -630,8 +635,12 @@ func connectFinished(res *connectResult) {
 	}
 	route := "on the local network"
 	switch {
+	case l.viaHop:
+		route = "across the internet, by way of the relay's UDP hop"
 	case l.direct:
 		route = "across the internet, directly"
+	case l.bundled:
+		route = "across the internet, through the relay as several connections"
 	case l.relayed:
 		route = "across the internet, through the relay"
 	}

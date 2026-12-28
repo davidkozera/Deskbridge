@@ -262,3 +262,26 @@ func TestPick(t *testing.T) {
 		}
 	}
 }
+
+// A signature made for the relay passes for nothing else, and nothing
+// else's passes for the relay.
+func TestRelaySignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := trusted
+	trusted = base64.StdEncoding.EncodeToString(pub)
+	defer func() { trusted = old }()
+	program := []byte("the relay program")
+	sig := SignRelay(priv.Seed(), "1.14.0", program)
+	if err := VerifyRelay("1.14.0", program, sig); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyRelay("1.14.1", program, sig) == nil || VerifyRelay("1.14.0", []byte("another program"), sig) == nil {
+		t.Fatal("a relay signature passed for another version or another program")
+	}
+	if Verify("1.14.0", program, sig) == nil || VerifySteamOS("1.14.0", program, sig) == nil {
+		t.Fatal("a relay signature passed for a setup program or a Steam Deck server")
+	}
+	if VerifyRelay("1.14.0", program, Sign(priv.Seed(), "1.14.0", program)) == nil || VerifyRelay("1.14.0", program, SignSteamOS(priv.Seed(), "1.14.0", program)) == nil {
+		t.Fatal("another kind of signature passed for the relay")
+	}
+}

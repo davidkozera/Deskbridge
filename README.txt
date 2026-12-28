@@ -133,6 +133,157 @@ INTERNET
   The setting is kept in the exported connections file, in a column
   called "Always use relay".
 
+  Better connections through the relay (1.14.0-alpha.17). A connection
+  made through the relay starts as one stream of web traffic. That gets
+  through from anywhere, but everything in it arrives in order or not
+  at all, so one lost packet between you and the relay holds up
+  everything behind it: sound stops because a piece of picture went
+  missing, and a key press waits behind a screenful. A few seconds
+  after such a connection is up, the client now looks for something
+  better, in this order, and changes over to the first it can get with
+  the picture staying up:
+
+  1. Straight between the two PCs ("Internet (direct)"), as described
+     below. Nothing has changed here.
+  2. By way of the relay's UDP hop ("Internet (relay, UDP)"), if your
+     relay has one (see "The UDP hop" below). For PCs whose routers
+     will not let them reach each other directly: both send their
+     packets out to the hop, which any router allows, and it hands
+     each one's packets to the other. It is the long way round, but it
+     is the same kind of connection as a direct one, so sound, typing
+     and picture each go their own way and a lost packet delays only
+     what it was part of.
+  3. Through the relay itself, as four connections acting as one
+     ("Internet (relay, with lanes)"): sound on one, the small urgent
+     things (the pointer, "are you there?") on another, copy and paste
+     on a third, and the picture on the main one. They still cross as
+     web traffic, but they no longer wait for one another. This needs
+     nothing new from the relay: any relay will do.
+
+  Each is made with the password proved exactly as on any connection.
+  If none can be made, the first connection carries on as before. A PC
+  set to "Always connect through the internet relay" never takes the
+  first: it goes by the hop if there is one, and with lanes otherwise.
+  Both ends need this version; with an older server the client simply
+  stays as it was.
+
+  When the relay is restarted (1.14.0-alpha.17). Azure restarts the
+  relay now and then: to update it, or to move it. Every connection
+  through it is lost when that happens; what has changed is how quickly
+  everything is back.
+  - The relay, told to stop, first says goodbye on every connection.
+    Both ends learn at once, where before they waited to notice that
+    nothing was arriving. (This is the relay's doing, so it needs the
+    relay itself moved to this version: see step 1 above for how.)
+  - Each server goes back to the relay within a third of a second, then
+    a second, two, three and five seconds later, and every five seconds
+    for the first couple of minutes. Before, it waited two seconds,
+    then four, eight and so on up to a minute, so a relay that took
+    half a minute to come back could leave a PC unreachable for a
+    minute more.
+  - The client, reconnecting a tab that was across the internet, tries
+    the relay at once. Before, it gave the PC's own address a second
+    and a half on every attempt first.
+  - The client was already reconnecting by itself and carrying on from
+    the picture it had (1.14.0-alpha.12); that is unchanged, and is
+    what makes a restart a pause of a few seconds and not a blank
+    screen.
+  "Save diagnostics" now has a section on the relay: its version, how
+  long since it was last started, how much it has carried, whether its
+  host has held it back for using more processor than it is allowed,
+  and whether it has a UDP hop. Each server's record says how many
+  times it has had to go back to the relay.
+
+  The relay's own work (1.14.0-alpha.17). The relay passes what it is
+  sent with less handling than before, and passes small things that
+  arrive together (key presses, acknowledgements) on in one piece.
+  Measured here, a session through it carries about 2,200 MB a second
+  where it carried about 1,050; even the old figure is hundreds of
+  times what a screen needs, so do not expect to see this. If "Save
+  diagnostics" ever shows the relay being held back by its host while
+  video plays, give it half a processor in place of a quarter:
+      az containerapp update --name deskbridge-relay \
+        --resource-group deskbridge --cpu 0.5 --memory 1.0Gi
+
+  The relay keeps itself up to date (1.14.0-alpha.18). "Check for
+  updates" now lists the internet relay, and its UDP hop if it has one,
+  with the PCs, each with its version; the Update button counts the
+  relay ("Update 2 PCs and the relay to ..."); and an update moves it
+  along with everything else, last, so that PCs reached through it get
+  theirs first. Connections through the relay drop for a few seconds as
+  it changes over and come back by themselves.
+  - How. A container cannot be updated like an installed program: Azure
+    throws its disk away at every restart and starts what the image
+    holds. So the relay does not install anything. Told to move to a
+    version (by a client that holds its key), it fetches the relay of
+    that version from the project's releases on GitHub, and uses it
+    only if it is signed with the key every Deskbridge update is
+    signed with, for exactly that version; if it is a version this one
+    may move to (never an older one); and if, run by itself first, it
+    starts and reports that version. Then the running relay becomes the
+    new one, in the same container. Anything that fails a check is
+    dropped and the relay carries on as it was. The hop is told by the
+    relay and does the same.
+  - Each time the relay or the hop starts (Azure restarts them now and
+    then), it looks for the newest version of the channel its image
+    was made for (Alpha, Beta or Mainline) and becomes that before it
+    begins work. That is what keeps an update from being lost at the
+    next restart; it also means a relay catches up by itself at a
+    restart even if nobody clicked Update. If GitHub cannot be reached
+    it starts as the version in its image. To have a relay stay the
+    version its image holds, set DESKBRIDGE_RELAY_AUTOUPDATE=0 on its
+    container; it can still be told to update from the client.
+  - Azure's own pages go on showing the image the relay was deployed
+    with. The client shows the version actually running.
+  - Once, by hand. A relay from before this version cannot say its
+    version or update itself: "Check for updates" says so. Move it to
+    this version with the command in step 1 above (--image ...:VERSION);
+    from then on it is looked after from the client.
+  - Who can tell it to update: whoever holds the relay's key. All they
+    can make it do is move to a version this project has signed, never
+    back to an older one, so the worst a holder of the key can do with
+    this is cause a few seconds' interruption.
+
+  The UDP hop (1.14.0-alpha.17, optional). Azure Container Apps, where
+  the relay runs, takes web traffic only, so the hop is a second small
+  container that runs somewhere that takes UDP: Azure Container
+  Instances. It is the relay program again, told to be a hop, with the
+  relay's key. Without it everything works as described above, less
+  way 2.
+  - To add one: the second "Deploy to Azure" button on the project's
+    GitHub page (the template is azuredeploy-udp.json). It asks for the
+    relay's key, which is the part of your relay code after the #. Or,
+    with the Azure CLI:
+      az container create --resource-group deskbridge \
+        --name deskbridge-hop \
+        --image ghcr.io/davidkozera/deskbridge-relay:alpha \
+        --cpu 0.5 --memory 0.5 --restart-policy Always \
+        --ip-address Public --dns-name-label deskbridge-hop-CHANGE-ME \
+        --ports 47700 --protocol UDP \
+        --secure-environment-variables DESKBRIDGE_RELAY_KEY=YOUR-KEY \
+        --environment-variables DESKBRIDGE_RELAY_UDP_LISTEN=47700
+  - Then tell the relay where the hop is (the finished deployment shows
+    the exact line under Outputs), and move the relay to this version
+    if it is not on it yet:
+      az containerapp update --name deskbridge-relay \
+        --resource-group deskbridge \
+        --image ghcr.io/davidkozera/deskbridge-relay:VERSION \
+        --set-env-vars DESKBRIDGE_RELAY_UDP=NAME.REGION.azurecontainer.io:47700
+    The relay tells each server as it connects; nothing is set on the
+    PCs or in the client.
+  - Who can use it. The hop passes packets only between two ends that
+    have each shown the relay's key, and only to each other. It drops
+    whatever comes from an address it does not know, and answers
+    nothing except its own relay asking (with the key) which version it
+    is, so it cannot be used to send anything to anyone else. It
+    sees what a router between the two PCs would see: encrypted
+    packets, and the internet addresses of both ends. It keeps nothing.
+  - What it costs. It is a second container that is always on, billed
+    by Azure for half a processor and half a gigabyte by the second;
+    look up the current price for Container Instances in your region
+    before deciding. Picture and sound pass through it, so heavy use
+    also counts towards Azure's charge for data sent out.
+
   A few seconds after a connection through the relay is up, the client
   and the server (both 1.14.0 or newer) try to make a path straight to
   each other across the internet, without anything being set up on

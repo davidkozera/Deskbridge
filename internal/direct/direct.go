@@ -50,6 +50,8 @@ import (
 	"sync"
 	"time"
 
+	"deskbridge/internal/hop"
+
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlogwriter"
 )
@@ -203,6 +205,85 @@ func DecodeOffer(b []byte) (Offer, error) {
 	return o, nil
 }
 
+// ---------- by way of the relay's UDP hop ----------
+
+// Hop is the relay's UDP hop (see internal/hop) as a way between the two:
+// for when neither can reach the other's addresses. Each end tells the
+// hop where it is, and the client then connects to the hop's address as
+// though it were the server's: the hop passes the packets on. It is the
+// same connection, checked the same way (the certificate in the offer,
+// the token), as one made directly.
+type Hop struct {
+	Addr netip.AddrPort
+	Key  []byte // the relay key, which signs each end's hello to the hop
+}
+
+// HopHeadStart is how long the server's own addresses are given to answer
+// before the hop is tried as well: the straight way is the better one.
+const HopHeadStart = 700 * time.Millisecond
+
+// hopSession is the name a connection's two ends give the hop: made from
+// the offer's token, which only they know, and not the token itself.
+func hopSession(token [32]byte) hop.Session {
+	sum := sha256.Sum256(append([]byte("deskbridge hop session"), token[:]...))
+	return hop.Session(sum[:16])
+}
+
+// hellos keeps telling the hop where this end is until stop is closed:
+// often at first, so the hop knows both ends as soon as may be, then now
+// and then, so that it follows an end whose router gives it a new door.
+func hellos(send func([]byte, net.Addr) (int, error), hp Hop, session hop.Session, end byte, stop <-chan struct{}) {
+	to := net.UDPAddrFromAddrPort(hp.Addr)
+	for i := 0; ; i++ {
+		send(hop.Hello(hp.Key, session, end, time.Now()), to)
+		wait := 5 * time.Second
+		if i < 20 {
+			wait = 200 * time.Millisecond
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// HopAt makes a Hop from where the relay says its UDP hop is and the relay
+// key, if there is a hop and its name can be found.
+func HopAt(ctx context.Context, where, key string) (Hop, bool) {
+	if where == "" || key == "" {
+		return Hop{}, false
+	}
+	addr, err := ResolveHop(ctx, where)
+	if err != nil {
+		return Hop{}, false
+	}
+	return Hop{Addr: addr, Key: []byte(key)}, true
+}
+
+// ResolveHop finds the address of a hop given as a name (or address) and
+// a port.
+func ResolveHop(ctx context.Context, where string) (netip.AddrPort, error) {
+	host, port, err := net.SplitHostPort(where)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	n, err := net.LookupPort("udp", port)
+	if err != nil || n <= 0 || n > 65535 {
+		return netip.AddrPort{}, errors.New("the hop's port is not a port")
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	for _, ip := range ips {
+		if a, ok := netip.AddrFromSlice(ip.To4()); ok && !a.IsUnspecified() && !a.IsMulticast() {
+			return netip.AddrPortFrom(a, uint16(n)), nil
+		}
+	}
+	return netip.AddrPort{}, errors.New("the hop's name has no address")
+}
+
 // ---------- the server's side ----------
 
 // Host is the server's end while a direct path is being made.
@@ -214,6 +295,18 @@ type Host struct {
 	ln    *quic.Listener
 	once  sync.Once
 	stats *Stats
+	done  chan struct{} // closed when the Host is
+	hop   netip.AddrPort
+}
+
+// Via has the server's end reachable by way of the relay's UDP hop as
+// well, for as long as the Host lasts. Call it before the offer is sent.
+func (h *Host) Via(hp Hop) {
+	if !hp.Addr.IsValid() || h.hop.IsValid() {
+		return
+	}
+	h.hop = hp.Addr
+	go hellos(h.tr.WriteTo, hp, hopSession(h.Offer.Token), hop.Server, h.done)
 }
 
 // NewHost opens the server's end: a socket, its addresses, and a listener
@@ -232,7 +325,7 @@ func NewHost(ctx context.Context) (*Host, error) {
 		sock.Conn.Close()
 		return nil, err
 	}
-	h := &Host{sock: sock, tr: &quic.Transport{Conn: sock.Conn}, stats: &Stats{}}
+	h := &Host{sock: sock, tr: &quic.Transport{Conn: sock.Conn}, stats: &Stats{}, done: make(chan struct{})}
 	h.Offer = Offer{Addrs: sock.Addrs, Cert: hash}
 	if _, err := rand.Read(h.Offer.Token[:]); err != nil {
 		sock.Conn.Close()
@@ -290,6 +383,7 @@ func (h *Host) Accept(ctx context.Context) (net.Conn, error) {
 		}
 		h.ln.Close() // the one connection has come: no more are taken
 		conn.onClose = h.Close
+		conn.via = h.hop.IsValid() && sameAddr(qc.RemoteAddr(), h.hop)
 		return conn, nil
 	}
 }
@@ -316,6 +410,7 @@ func (h *Host) admit(ctx context.Context, qc *quic.Conn) (*Conn, error) {
 // Close shuts the server's end.
 func (h *Host) Close() {
 	h.once.Do(func() {
+		close(h.done)
 		h.ln.Close()
 		h.tr.Close()
 		h.sock.Conn.Close()
@@ -329,11 +424,39 @@ func (h *Host) Close() {
 // answer is used. The socket is closed when the connection is, or if no
 // address answers before ctx ends.
 func Dial(ctx context.Context, sock *Socket, offer Offer) (net.Conn, error) {
+	return DialVia(ctx, sock, offer, nil, false)
+}
+
+// DialVia is Dial with the relay's UDP hop as one more way to the server
+// (hp may be nil for none). The server's own addresses are tried first
+// and the hop a moment later, so that the hop is used only when they do
+// not answer; with only set, the hop alone is tried.
+func DialVia(ctx context.Context, sock *Socket, offer Offer, hp *Hop, only bool) (net.Conn, error) {
 	tr := &quic.Transport{Conn: sock.Conn}
 	stats := &Stats{}
+	stop := make(chan struct{})
+	var stopOnce sync.Once
 	closeAll := func() {
+		stopOnce.Do(func() { close(stop) })
 		tr.Close()
 		sock.Conn.Close()
+	}
+	if hp != nil && !hp.Addr.IsValid() {
+		hp = nil
+	}
+	addrs := offer.Addrs
+	if hp != nil {
+		go hellos(tr.WriteTo, *hp, hopSession(offer.Token), hop.Client, stop)
+		if only {
+			addrs = nil
+		}
+		var rest []netip.AddrPort
+		for _, a := range addrs {
+			if a != hp.Addr {
+				rest = append(rest, a)
+			}
+		}
+		addrs = append(rest, hp.Addr) // last, and tried a moment after the others
 	}
 	tlsConf := &tls.Config{
 		NextProtos:         []string{alpn},
@@ -352,16 +475,24 @@ func Dial(ctx context.Context, sock *Socket, offer Offer) (net.Conn, error) {
 		qc  *quic.Conn
 		err error
 	}
-	results := make(chan result, len(offer.Addrs))
-	for _, a := range offer.Addrs {
+	results := make(chan result, len(addrs))
+	for _, a := range addrs {
 		go func() {
+			if hp != nil && a == hp.Addr && len(addrs) > 1 {
+				select {
+				case <-time.After(HopHeadStart):
+				case <-ctx.Done():
+					results <- result{nil, ctx.Err()}
+					return
+				}
+			}
 			qc, err := tr.Dial(ctx, net.UDPAddrFromAddrPort(a), tlsConf, config(stats))
 			results <- result{qc, err}
 		}()
 	}
 	var won *quic.Conn
 	var last error
-	for range offer.Addrs {
+	for range addrs {
 		r := <-results
 		switch {
 		case r.err != nil:
@@ -389,7 +520,20 @@ func Dial(ctx context.Context, sock *Socket, offer Offer) (net.Conn, error) {
 		closeAll()
 		return nil, err
 	}
-	return &Conn{Stream: stream, qc: won, onClose: closeAll, stats: stats}, nil
+	via := hp != nil && sameAddr(won.RemoteAddr(), hp.Addr)
+	if !via {
+		stopOnce.Do(func() { close(stop) }) // the hop is not the way taken: no more need be said to it
+	}
+	return &Conn{Stream: stream, qc: won, onClose: closeAll, stats: stats, via: via}, nil
+}
+
+func sameAddr(a net.Addr, b netip.AddrPort) bool {
+	u, ok := a.(*net.UDPAddr)
+	if !ok {
+		return false
+	}
+	ap := u.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()) == b
 }
 
 // ---------- the connection ----------
@@ -401,7 +545,12 @@ type Conn struct {
 	onClose func()
 	once    sync.Once
 	stats   *Stats
+	via     bool
 }
+
+// ViaHop reports whether the connection goes by way of the relay's UDP
+// hop, not straight between the two.
+func (c *Conn) ViaHop() bool { return c.via }
 
 // Stats says how the connection under the stream has been doing.
 func (c *Conn) Stats() *Stats { return c.stats }

@@ -209,6 +209,7 @@ func refreshUpdate() {
 	if client {
 		count++
 	}
+	relayToo := relayBehind(target) // the internet relay is counted apart: it is not a PC
 	// How many of those moves are to a newer version. The rest go back to
 	// an older one, which only happens when leaving Alpha or Beta: the
 	// button then says "Switch", and the window title stays quiet about it.
@@ -226,12 +227,23 @@ func refreshUpdate() {
 			newer++
 		}
 	}
-	updateOffered, updateNewer = count > 0, newer > 0
+	if relayToo {
+		if st := relayKnown.Load(); st != nil && update.Newer(target, st.version) {
+			newer++
+		}
+	}
+	updateOffered, updateNewer = count > 0 || relayToo, newer > 0
 	verb := "Update"
-	if newer < count {
+	if (relayToo && newer < count+1) || (!relayToo && newer < count) {
 		verb = "Switch"
 	}
 	switch {
+	case relayToo && count == 0:
+		setText(hUpdate, verb+" the relay to "+target)
+	case relayToo && count == 1:
+		setText(hUpdate, verb+" 1 PC and the relay to "+target)
+	case relayToo:
+		setText(hUpdate, verb+" "+strconv.Itoa(count)+" PCs and the relay to "+target)
 	case count == 1 && client:
 		setText(hUpdate, verb+" to version "+target)
 	case count == 1 && len(live) == 1:
@@ -357,6 +369,10 @@ func checkReport() {
 			}
 		}
 	}
+	lines = append(lines, relayLines(target)...)
+	if relayBehind(target) {
+		count++
+	}
 	switch {
 	case count > 0 && target != "":
 		lines = append(lines, "", "Click the button above to update to "+target+".")
@@ -370,7 +386,8 @@ func checkReport() {
 // startUpdate runs when the button is clicked.
 func startUpdate() {
 	target, client, live, rest := updatePlan()
-	if updating || (!client && len(live) == 0 && len(rest) == 0) {
+	relayToo, relayAt, relayWith := relayBehind(target), relayAddress, relayKey
+	if updating || (!client && len(live) == 0 && len(rest) == 0 && !relayToo) {
 		return
 	}
 	updating = true
@@ -384,6 +401,15 @@ func startUpdate() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 
+		// Only the relay to move: nothing to download here (it fetches
+		// its own).
+		if relayToo && !client && len(live) == 0 && len(rest) == 0 {
+			updateProgress("Updating the internet relay to version " + target + "...")
+			line := updateRelay(relayAt, relayWith, target)
+			askRelay(relayAt, relayWith)
+			done(line)
+			return
+		}
 		updateProgress("Downloading version " + target + "...")
 		var rel update.Release
 		if r := latestRelease.Load(); r != nil && r.rel.Version == target {
@@ -456,6 +482,16 @@ func startUpdate() {
 				remote += "\r\n\r\n"
 			}
 			remote += "Other saved PCs:\r\n" + lines
+		}
+		// The internet relay, last: PCs reached through it have been
+		// sent their updates through it by now.
+		if relayToo {
+			updateProgress("Updating the internet relay to version " + target + "...")
+			if remote != "" {
+				remote += "\r\n\r\n"
+			}
+			remote += updateRelay(relayAt, relayWith, target)
+			askRelay(relayAt, relayWith) // so the button stops counting it
 		}
 		if !client {
 			done(remote)

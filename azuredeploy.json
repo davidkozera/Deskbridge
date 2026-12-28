@@ -28,6 +28,14 @@
         "description": "The relay's container image. It must be publicly readable."
       }
     },
+    "udpHop": {
+      "type": "string",
+      "defaultValue": "",
+      "maxLength": 260,
+      "metadata": {
+        "description": "Optional. Where the relay's UDP hop is, as name:port, if you have deployed one (see azuredeploy-udp.json and INTERNET in README.txt). Leave empty for none; it can be set later."
+      }
+    },
     "relayKey": {
       "type": "securestring",
       "defaultValue": "[replace(newGuid(), '-', '')]",
@@ -83,6 +91,10 @@
                 {
                   "name": "DESKBRIDGE_RELAY_KEY",
                   "secretRef": "relay-key"
+                },
+                {
+                  "name": "DESKBRIDGE_RELAY_UDP",
+                  "value": "[parameters('udpHop')]"
                 }
               ],
               "resources": {

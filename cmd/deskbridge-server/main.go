@@ -342,6 +342,23 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		nc.Close()
 		return
 	}
+	// A client's connection through the relay may be several acting as
+	// one (see internal/bundle): an extra one is kept for its main one,
+	// and the main one gathers those kept for it.
+	var lanesFrom net.Conn = nc
+	switch role {
+	case proto.RoleLane:
+		bundles.Park(tc)
+		tc.Close()
+		return
+	case proto.RoleBundle:
+		taken, err := bundles.Claim(tc)
+		if err != nil {
+			tc.Close()
+			return
+		}
+		lanesFrom = taken
+	}
 	if role == proto.RoleMaintenance {
 		serveMaintenance(tc, remote)
 		return
@@ -356,13 +373,19 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	if _, relayed := nc.(farConn); relayed {
 		s.far = true
 	}
-	if direct.HasLanes(nc) {
+	if direct.HasLanes(lanesFrom) {
 		s.far = true
-		ids := direct.TakeLanes(s.c, nc)
+		ids := direct.TakeLanes(s.c, lanesFrom)
 		if st, ok := nc.(interface{ Stats() *direct.Stats }); ok {
 			s.road = st.Stats()
 		}
-		s.note("a direct connection, with %d lanes beside the main stream", len(ids))
+		how := "a direct connection"
+		if role == proto.RoleBundle {
+			how = "a connection through the relay"
+		} else if v, ok := nc.(interface{ ViaHop() bool }); ok && v.ViaHop() {
+			how = "a connection by way of the relay's UDP hop"
+		}
+		s.note("%s, with %d lanes beside the main stream", how, len(ids))
 	}
 	s.again = func(nc net.Conn) { serve(nc, cfg, key) }
 	s.fps.Store(int32(*flagFPS))
@@ -376,7 +399,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	addSession(s)
 	log.Printf("%s: connected", remote)
 	s.note("connected")
-	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes})
+	s.c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle})
 	s.c.Send(proto.MsgSession, false, s.token[:])
 	s.c.Send(proto.MsgRelayInfo, true, relayInfo())
 	s.c.Send(proto.MsgWakeInfo, true, wake.Encode(wake.LocalAddresses()))
@@ -674,7 +697,9 @@ func inputLoop(s *session, peer clipPeer) {
 		case proto.MsgWake:
 			wakeFor(s, p)
 		case proto.MsgDirect:
-			go directFor(s, p)
+			go directFor(s, p, false)
+		case proto.MsgDirectHop:
+			go directFor(s, p, true)
 		case proto.MsgRelaySet:
 			// From a client that has given this PC's password, so it may
 			// decide how this PC can be reached.

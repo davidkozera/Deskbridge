@@ -14,6 +14,8 @@ package main
 // is sent anywhere unless the person sends it.
 
 import (
+	"context"
+	"deskbridge/internal/relay"
 	"fmt"
 	"os"
 	"runtime"
@@ -85,8 +87,12 @@ func recordTick() {
 		l.fbMu.RUnlock()
 		route := "local network"
 		switch {
+		case l.viaHop:
+			route = "internet, by the relay's UDP hop"
 		case l.direct:
 			route = "internet, direct"
+		case l.bundled:
+			route = "internet, relay with lanes"
 		case l.relayed:
 			route = "internet, relay"
 		}
@@ -164,10 +170,26 @@ func saveDiagnostics() {
 	head.WriteString("\r\n")
 	head.WriteString(recorder.Text("Deskbridge client (Windows "+runtime.GOARCH+")", proto.Version))
 
+	relayAt, relayWith := relayAddress, relayKey
 	go func() {
 		// Every server at once; none is waited for longer than four seconds.
 		texts := make([]string, len(servers))
 		var wg sync.WaitGroup
+		// And the relay, if one is used, is asked how it is.
+		relayText := ""
+		if relayAt != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				if st, err := relay.Status(ctx, relayAt, relayWith); err != nil {
+					relayText = "(it could not say how it is: " + err.Error() + ")\r\n"
+				} else {
+					relayText = relay.Describe(st)
+				}
+			}()
+		}
 		for i, s := range servers {
 			wg.Add(1)
 			go func() {
@@ -189,6 +211,9 @@ func saveDiagnostics() {
 		wg.Wait()
 		for i, s := range servers {
 			fmt.Fprintf(&head, "\r\n---- the server of %q ----\r\n%s", s.name, texts[i])
+		}
+		if relayText != "" {
+			fmt.Fprintf(&head, "\r\n---- the internet relay ----\r\n%s", relayText)
 		}
 		collectedMu.Lock()
 		collectedText = head.String()
