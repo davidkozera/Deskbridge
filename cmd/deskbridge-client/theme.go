@@ -248,6 +248,7 @@ const (
 	iconPinnedGlyph  = "\uE840"
 	iconScreen       = "\uE7F4"
 	iconGlobe        = "\uE774"
+	iconHome         = "\uE80F"
 	iconFullScreen   = ""
 	iconBackToWindow = ""
 )
