@@ -285,3 +285,22 @@ func TestRelaySignature(t *testing.T) {
 		t.Fatal("another kind of signature passed for the relay")
 	}
 }
+
+// A Raspberry Pi's update passes only for a Raspberry Pi.
+func TestPiSignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := trusted
+	trusted = base64.StdEncoding.EncodeToString(pub)
+	defer func() { trusted = old }()
+	program := []byte("\x7fELF the Raspberry Pi server")
+	sig := SignPi(priv.Seed(), "1.14.0", program)
+	if err := VerifyPi("1.14.0", program, sig); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyPi("1.14.1", program, sig) == nil || VerifySteamOS("1.14.0", program, sig) == nil || Verify("1.14.0", program, sig) == nil || VerifyRelay("1.14.0", program, sig) == nil {
+		t.Fatal("a Raspberry Pi signature passed for something else")
+	}
+	if VerifyPi("1.14.0", program, SignSteamOS(priv.Seed(), "1.14.0", program)) == nil {
+		t.Fatal("a Steam Deck signature passed for a Raspberry Pi")
+	}
+}

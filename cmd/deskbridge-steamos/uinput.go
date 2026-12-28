@@ -51,6 +51,13 @@ func ioctl(f *os.File, req, arg uintptr) error {
 }
 
 func newUinput(name string, product uint16, keys []int, rels []int) (*uinputDevice, error) {
+	return newUinputWith(name, 0x06 /* BUS_VIRTUAL */, 0x1209, product, 1, keys, rels, nil)
+}
+
+// newUinputWith makes a device that says it is of the given make (bus,
+// vendor, product, version). more, if given, declares anything further
+// the device has before it is created.
+func newUinputWith(name string, bus, vendor, product, version uint16, keys []int, rels []int, more func(*uinputDevice) error) (*uinputDevice, error) {
 	f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -76,11 +83,16 @@ func newUinput(name string, product uint16, keys []int, rels []int) (*uinputDevi
 	}
 	// struct uinput_setup: bus, vendor, product, version (u16 each), a
 	// name of 80 bytes, and a u32.
+	if more != nil {
+		if err := more(&uinputDevice{f}); err != nil {
+			return fail(err)
+		}
+	}
 	var setup [92]byte
-	binary.LittleEndian.PutUint16(setup[0:], 0x06) // BUS_VIRTUAL
-	binary.LittleEndian.PutUint16(setup[2:], 0x1209)
+	binary.LittleEndian.PutUint16(setup[0:], bus)
+	binary.LittleEndian.PutUint16(setup[2:], vendor)
 	binary.LittleEndian.PutUint16(setup[4:], product)
-	binary.LittleEndian.PutUint16(setup[6:], 1)
+	binary.LittleEndian.PutUint16(setup[6:], version)
 	copy(setup[8:8+79], name)
 	if err := ioctl(f, uiDevSetup, uintptr(unsafe.Pointer(&setup[0]))); err != nil {
 		return fail(err)

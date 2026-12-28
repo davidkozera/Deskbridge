@@ -271,6 +271,33 @@ func VerifySteamOS(version string, program []byte, signature string) error {
 	return verifyMessage(trusted, version, steamOSMessage(version, program), signature)
 }
 
+// PiAsset is the Raspberry Pi server's file name in a release, and PiMark
+// what follows the version number in what such a server says its version
+// is. It is a Linux server like the Steam Deck's, built for the Pi's
+// processor and for a Pi with no desktop (see cmd/deskbridge-steamos's
+// pi.go); it takes an update of its own, signed in its own name.
+const (
+	PiAsset = "deskbridge-pi"
+	PiMark  = " (Raspberry Pi)"
+)
+
+func piMessage(version string, program []byte) []byte {
+	sum := sha256.Sum256(program)
+	return []byte("Deskbridge update v1 for Raspberry Pi\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// SignPi produces the signature file's contents for the Raspberry Pi
+// server.
+func SignPi(seed []byte, version string, program []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(seed), piMessage(version, program)))
+}
+
+// VerifyPi checks that program is the genuine Raspberry Pi server of that
+// version.
+func VerifyPi(version string, program []byte, signature string) error {
+	return verifyMessage(trusted, version, piMessage(version, program), signature)
+}
+
 // RelayAsset is the relay's file name in a release: the program that runs
 // in the relay's container, for a relay to fetch and restart into (see
 // internal/selfupdate).
@@ -335,7 +362,12 @@ type Release struct {
 	deckSigURL   string
 	relayURL     string // the relay and its signature, if the version has them
 	relaySigURL  string
+	piURL        string // the Raspberry Pi server and its signature, if the version has them
+	piSigURL     string
 }
+
+// HasPi reports whether the version includes a Raspberry Pi server.
+func (r Release) HasPi() bool { return r.piURL != "" && r.piSigURL != "" }
 
 // HasRelay reports whether the version includes a relay that can be
 // fetched.
@@ -408,6 +440,10 @@ func fromDoc(doc releaseDoc) (Release, error) {
 			r.deckURL = a.URL
 		case SteamOSAsset + ".sig":
 			r.deckSigURL = a.URL
+		case PiAsset:
+			r.piURL = a.URL
+		case PiAsset + ".sig":
+			r.piSigURL = a.URL
 		case RelayAsset:
 			r.relayURL = a.URL
 		case RelayAsset + ".sig":
@@ -540,4 +576,25 @@ func DownloadRelay(ctx context.Context, r Release) (program []byte, err error) {
 		return nil, err
 	}
 	return program, nil
+}
+
+// DownloadPi fetches a release's Raspberry Pi server and its signature,
+// and checks the one against the other.
+func DownloadPi(ctx context.Context, r Release) (program []byte, signature string, err error) {
+	if !r.HasPi() {
+		return nil, "", errors.New("version " + r.Version + " has no Raspberry Pi server")
+	}
+	sig, err := get(ctx, r.piSigURL, 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the signature: %w", err)
+	}
+	program, err = get(ctx, r.piURL, MaxInstaller)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the Raspberry Pi server: %w", err)
+	}
+	signature = string(bytes.TrimSpace(sig))
+	if err := VerifyPi(r.Version, program, signature); err != nil {
+		return nil, "", err
+	}
+	return program, signature, nil
 }

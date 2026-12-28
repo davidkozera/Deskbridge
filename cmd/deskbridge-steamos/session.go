@@ -38,7 +38,6 @@ import (
 	"deskbridge/internal/relay"
 	"deskbridge/internal/resume"
 	"deskbridge/internal/tilecache"
-	"deskbridge/internal/update"
 	"deskbridge/internal/wake"
 	"net/netip"
 )
@@ -49,7 +48,7 @@ const tile = 64
 // after the number tells a client that this is a Steam Deck, which takes a
 // different update from a Windows PC (and keeps clients from before that
 // was possible from offering it the Windows setup program).
-var versionShown = proto.Version + update.SteamOSMark
+var versionShown = proto.Version + versionMark()
 
 type session struct {
 	c       *proto.Conn
@@ -175,7 +174,7 @@ var showing sync.Map
 var parked = &resume.Lot{Freed: debug.FreeOSMemory}
 
 func recordText() string {
-	return recorder.Text("Deskbridge server (Steam Deck)", proto.Version)
+	return recorder.Text("Deskbridge server ("+deviceName()+")", proto.Version)
 }
 
 func (s *session) close() {
@@ -272,6 +271,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		s.close()
 		s.releaseHeld()
 		sound.want(s, false)
+		pads.drop(s)
 		s.watch(false, true)
 		s.note("disconnected")
 		go func() { // its pictures of the screen go back to the system now
@@ -287,7 +287,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 	refreshFPS()
 
 	c.Send(proto.MsgNotice, false, notice(proto.NoticeVersion, versionShown))
-	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle})
+	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle | padFeature()})
 	c.Send(proto.MsgSession, false, s.token[:])
 	c.Send(proto.MsgRelayInfo, true, relayInfo())
 	// No addresses: a Steam Deck cannot be woken over the network. Saying
@@ -559,6 +559,11 @@ func (s *session) inputLoop() {
 				go exec.Command("systemctl", "poweroff").Run()
 			default:
 				s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "That shortcut belongs to Windows; a Steam Deck has no equivalent. Restart and Shut down work."))
+			}
+		case proto.MsgPad:
+			// A game controller held at the client (see gamepad.go).
+			if isPi() && len(p) >= padStateSize {
+				pads.set(s, p)
 			}
 		case proto.MsgDirect:
 			go s.directFor(p, false)

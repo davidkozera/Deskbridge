@@ -322,6 +322,19 @@ func forgetComputer() {
 	if i < 0 {
 		return
 	}
+	// Asked first: it cannot be undone, and the button sits beside Save.
+	// "No" is the choice Enter makes.
+	const yesNo, warningIcon, secondButton, yes = 0x4, 0x30, 0x100, 6
+	question := "Forget the saved connection \"" + computers[i].name + "\"?\n\n" +
+		"Its address, remembered password, settings, colour and icon are removed from this client. Nothing changes on that PC."
+	if r, _, _ := pMessageBoxW.Call(hMain, uintptr(unsafe.Pointer(u16ptr(question))),
+		uintptr(unsafe.Pointer(u16ptr("Forget connection"))), yesNo|warningIcon|secondButton); r != yes {
+		return
+	}
+	// (The list may have changed while the question was up.)
+	if i = findComputer(cleanName(getText(hName))); i < 0 {
+		return
+	}
 	forgetThumb(computers[i].name)
 	computers = append(computers[:i], computers[i+1:]...)
 	pickedName = ""

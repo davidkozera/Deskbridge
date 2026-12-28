@@ -168,18 +168,19 @@ func updatePlan() (target string, client bool, live []liveServer, rest []savedSe
 	}
 	// A Steam Deck is only counted if that version is known to have a
 	// Steam Deck server (Mainline versions do not, so far).
-	deckToo := false
+	deckToo, piToo := false, false
 	if r := latestRelease.Load(); r != nil && r.rel.Version == target {
-		deckToo = r.rel.HasSteamOS()
+		deckToo, piToo = r.rel.HasSteamOS(), r.rel.HasPi() // (and the same for a Raspberry Pi)
 	}
 	for _, tb := range tabs {
 		if l := tb.l; l != nil {
-			if v := l.version.Load(); v != nil && update.Allowed(*v, target) && (deckToo || !l.steamos.Load()) {
+			takes := !l.steamos.Load() || (l.pi.Load() && piToo) || (!l.pi.Load() && deckToo)
+			if v := l.version.Load(); v != nil && update.Allowed(*v, target) && takes {
 				live = append(live, liveServer{l, tb.target.name})
 			}
 		}
 	}
-	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo)
+	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo, piToo)
 }
 
 // packages is what a version is made of: the setup program, for Windows
@@ -191,10 +192,23 @@ type packages struct {
 	installer     []byte
 	deckSignature string
 	deck          []byte // nil if the version has none, or none was needed
+	piSignature   string
+	pi            []byte // the same, for a Raspberry Pi
+}
+
+// linuxKind names a kind of Linux server.
+func linuxKind(pi bool) string {
+	if pi {
+		return "Raspberry Pi"
+	}
+	return "Steam Deck"
 }
 
 // suited picks the update for a kind of server.
-func (p *packages) suited(steamos bool) (signature string, program []byte, ok bool) {
+func (p *packages) suited(steamos, pi bool) (signature string, program []byte, ok bool) {
+	if pi {
+		return p.piSignature, p.pi, p.pi != nil
+	}
 	if steamos {
 		return p.deckSignature, p.deck, p.deck != nil
 	}
@@ -429,12 +443,20 @@ func startUpdate() {
 		pk := &packages{version: target, signature: signature, installer: installer}
 		// A Steam Deck takes its own update, fetched only if one of the
 		// servers is a Steam Deck.
-		decks := false
+		decks, pis := false, false
 		for _, s := range live {
-			decks = decks || s.l.steamos.Load()
+			decks = decks || (s.l.steamos.Load() && !s.l.pi.Load())
+			pis = pis || s.l.pi.Load()
 		}
 		for _, o := range rest {
-			decks = decks || o.steamos
+			decks = decks || (o.steamos && !o.pi)
+			pis = pis || o.pi
+		}
+		if pis && rel.HasPi() {
+			if pk.pi, pk.piSignature, err = update.DownloadPi(ctx, rel); err != nil {
+				pk.pi = nil // said for each Raspberry Pi below
+				updateProgress("The Raspberry Pi update could not be downloaded: " + err.Error() + ". Carrying on with the rest...")
+			}
 		}
 		if decks && rel.HasSteamOS() {
 			if pk.deck, pk.deckSignature, err = update.DownloadSteamOS(ctx, rel); err != nil {
@@ -520,9 +542,9 @@ func startUpdate() {
 // its verdict, which it returns as the end of a sentence about that PC.
 func pushUpdate(l *link, pk *packages) string {
 	version := pk.version
-	signature, installer, ok := pk.suited(l.steamos.Load())
+	signature, installer, ok := pk.suited(l.steamos.Load(), l.pi.Load())
 	if !ok {
-		return "was not updated: version " + version + " has no Steam Deck server."
+		return "was not updated: version " + version + " has no " + linuxKind(l.pi.Load()) + " server."
 	}
 	select { // forget any stale answer
 	case <-l.updateResult:

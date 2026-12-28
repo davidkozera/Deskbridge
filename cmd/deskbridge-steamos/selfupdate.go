@@ -87,15 +87,19 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 		switch {
 		case len(data) != u.size:
 			u.refuse("the update arrived incomplete.")
-		case update.VerifySteamOS(u.version, data, u.signature) != nil:
-			if update.Verify(u.version, data, u.signature) == nil {
+		case verifyOwn(u.version, data, u.signature) != nil:
+			switch {
+			case update.Verify(u.version, data, u.signature) == nil:
 				// The genuine setup program, but the one for Windows.
-				u.refuse("it is a Steam Deck and was sent the Windows setup program. Update the Deskbridge client first; newer ones send a Steam Deck its own update.")
-			} else {
+				u.refuse("it is a " + deviceName() + " and was sent the Windows setup program. Update the Deskbridge client first; newer ones send a " + deviceName() + " its own update.")
+			case update.VerifySteamOS(u.version, data, u.signature) == nil || update.VerifyPi(u.version, data, u.signature) == nil:
+				// Genuine, but for the other kind of Linux server.
+				u.refuse("it is a " + deviceName() + " and was sent the update for another kind of computer. Update the Deskbridge client first.")
+			default:
 				u.refuse(update.ErrBadSignature.Error() + ".")
 			}
 		case !bytes.HasPrefix(data, []byte("\x7fELF")):
-			u.refuse("the update is not a program this Steam Deck can run.")
+			u.refuse("the update is not a program this " + deviceName() + " can run.")
 		case !installing.CompareAndSwap(false, true):
 			u.refuse("it is already installing an update.")
 		default:
@@ -112,6 +116,16 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 		return false
 	}
 	return true
+}
+
+// verifyOwn checks an update against the signature for this kind of
+// server: a Steam Deck takes the Steam Deck server, a Raspberry Pi the
+// Raspberry Pi server, and neither the other's.
+func verifyOwn(version string, program []byte, signature string) error {
+	if isPi() {
+		return update.VerifyPi(version, program, signature)
+	}
+	return update.VerifySteamOS(version, program, signature)
 }
 
 func selfPath() (string, error) {
