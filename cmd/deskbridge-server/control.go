@@ -127,6 +127,32 @@ func removeSession(s *session) {
 	if wasControl {
 		clipControl(heir)
 		announceControl()
+	} else {
+		announceClients()
+	}
+}
+
+// announceClients tells every client that can take it who is connected
+// (proto.MsgClients): each client by the name it gave, once however many
+// connections it has, with the one in control marked.
+func announceClients() {
+	sessMu.Lock()
+	who := control.Load()
+	list := append([]*session(nil), sessions...)
+	all := make([]proto.Party, len(list))
+	for i, o := range list {
+		address := o.remote
+		if host, _, err := net.SplitHostPort(address); err == nil {
+			address = host
+		}
+		all[i] = proto.Party{Instance: o.instance, Name: o.clientName, Address: address, InControl: o == who}
+	}
+	sessMu.Unlock()
+	var none [8]byte
+	for i, o := range list {
+		if o.instance != none { // (a client that has said who it is can take being told)
+			o.c.Send(proto.MsgClients, true, proto.EncodeClients(proto.ClientsFor(all, i)))
+		}
 	}
 }
 
@@ -176,6 +202,7 @@ func announceControl() {
 		}
 		o.c.Send(proto.MsgControl, true, msg)
 	}
+	announceClients() // (which also says who is in control)
 }
 
 // clipControl points copy and paste at the client now in control (nil: at

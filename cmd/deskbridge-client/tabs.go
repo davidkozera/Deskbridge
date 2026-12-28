@@ -1372,8 +1372,22 @@ func paintTabs(h uintptr) {
 			glyph(hdc, hFontIcon, g, textL-sc(2), mid-sc(11), textL+sc(18), mid+sc(11), iconInk)
 			textL += sc(22)
 		}
+		// How many clients are connected to it, if it has said (pointing
+		// at the number names them: see placeTips).
+		if from, to, ok := badgeSpan(i, g); ok {
+			pill := mix(face, look.text, 14)
+			if !front {
+				pill = mix(look.strip, look.text, 12)
+			}
+			roundRect(hdc, from, mid-sc(9), to, mid+sc(9), sc(9), pill, pill)
+			drawText(hdc, strconv.Itoa(len(clientsOf(tb))), from, mid-sc(9), to, mid+sc(9), ink, dtCentre|dtSingle|dtVCentre|dtNoPrefix)
+			if textR > from-sc(6) {
+				textR = from - sc(6)
+			}
+		}
 		drawText(hdc, label, textL, mid-sc(12), textR, mid+sc(12), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 	}
+	placeTips() // (a tab may have connected, gone or moved since they were placed)
 	// The icons at the right-hand end (over any tabs that did not fit):
 	// the signal bars, which open the connection card; Send, which opens
 	// a menu; and Full screen. The toolbar has a pin after them.

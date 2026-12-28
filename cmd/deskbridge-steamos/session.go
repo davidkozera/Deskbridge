@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,34 +52,39 @@ const tile = 64
 var versionShown = proto.Version + versionMark()
 
 type session struct {
-	c       *proto.Conn
-	nc      net.Conn
-	remote  string
-	fps     atomic.Int32
-	quality atomic.Int32
-	pending atomic.Int32
-	link    pace.Meter
-	done    atomic.Bool
-	heard   atomic.Int64
-	again   func(net.Conn) // serves another connection from the same client (see directFor)
-	direct  atomic.Bool    // a direct connection is being arranged
-	tries   atomic.Int32   // how many have been asked for
-	pinged  atomic.Bool
-	began   time.Time                  // what video frames' capture times are counted from
-	videoOn atomic.Bool                // the client wants motion sent as video
-	codecs  atomic.Uint32              // which video codecs it can decode
-	restart atomic.Bool                // it asked for a fresh video stream
-	can     atomic.Uint32              // what it understands beyond the basics (the proto.Can values)
-	asleep  atomic.Bool                // it asked not to be sent the screen for now (nobody is looking at its tab)
-	refresh atomic.Bool                // it asked for the whole picture again
-	tag     string                     // what this connection is called in the record: c1, c2...
-	far     bool                       // it comes from across the internet (through the relay, or directly): the link may be slow
-	road    *direct.Stats              // on a direct connection, how its packets are faring
-	token   resume.Token               // what the client comes back with if the connection drops (see internal/resume)
-	ask     atomic.Pointer[resume.Ask] // it has come back, and asks to carry on from an earlier connection's picture
-	bye     atomic.Bool                // it closed the connection on purpose
-	settled atomic.Bool                // its settings have arrived
-	keepUp  atomic.Int32               // the most frames a second it says it can show just now; 0 for no such limit
+	c      *proto.Conn
+	nc     net.Conn
+	remote string
+	// What the client has said of itself (proto.MsgIAm), and when it
+	// connected. Guarded by sessMu.
+	instance   [8]byte
+	clientName string
+	born       time.Time
+	fps        atomic.Int32
+	quality    atomic.Int32
+	pending    atomic.Int32
+	link       pace.Meter
+	done       atomic.Bool
+	heard      atomic.Int64
+	again      func(net.Conn) // serves another connection from the same client (see directFor)
+	direct     atomic.Bool    // a direct connection is being arranged
+	tries      atomic.Int32   // how many have been asked for
+	pinged     atomic.Bool
+	began      time.Time                  // what video frames' capture times are counted from
+	videoOn    atomic.Bool                // the client wants motion sent as video
+	codecs     atomic.Uint32              // which video codecs it can decode
+	restart    atomic.Bool                // it asked for a fresh video stream
+	can        atomic.Uint32              // what it understands beyond the basics (the proto.Can values)
+	asleep     atomic.Bool                // it asked not to be sent the screen for now (nobody is looking at its tab)
+	refresh    atomic.Bool                // it asked for the whole picture again
+	tag        string                     // what this connection is called in the record: c1, c2...
+	far        bool                       // it comes from across the internet (through the relay, or directly): the link may be slow
+	road       *direct.Stats              // on a direct connection, how its packets are faring
+	token      resume.Token               // what the client comes back with if the connection drops (see internal/resume)
+	ask        atomic.Pointer[resume.Ask] // it has come back, and asks to carry on from an earlier connection's picture
+	bye        atomic.Bool                // it closed the connection on purpose
+	settled    atomic.Bool                // its settings have arrived
+	keepUp     atomic.Int32               // the most frames a second it says it can show just now; 0 for no such limit
 
 	watchMu  sync.Mutex
 	watching bool // it counts among those the screen is being read for
@@ -262,8 +268,10 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "This Steam Deck is already serving as many clients as it can."))
 		return
 	}
+	s.born = time.Now()
 	sessions[s] = true
 	sessMu.Unlock()
+	announceClients()
 	log.Printf("%s: connected", remote)
 	s.note("connected")
 	s.watch(true, false)
@@ -281,13 +289,15 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 		sessMu.Lock()
 		delete(sessions, s)
 		sessMu.Unlock()
+		announceClients()
 		refreshFPS()
 		log.Printf("%s: disconnected", remote)
 	}()
 	refreshFPS()
 
 	c.Send(proto.MsgNotice, false, notice(proto.NoticeVersion, versionShown))
-	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle | padFeature()})
+	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle | padFeature(),
+		proto.Feat2Clients})
 	c.Send(proto.MsgSession, false, s.token[:])
 	c.Send(proto.MsgRelayInfo, true, relayInfo())
 	// No addresses: a Steam Deck cannot be woken over the network. Saying
@@ -481,6 +491,16 @@ func (s *session) inputLoop() {
 		case proto.MsgRefresh:
 			s.refresh.Store(true)
 			s.note("the client asked for the whole picture again")
+		case proto.MsgIAm:
+			// Which client this is, for telling every client who is
+			// connected (see announceClients).
+			if len(p) >= 8 && len(p) <= 8+200 {
+				sessMu.Lock()
+				copy(s.instance[:], p[:8])
+				s.clientName = proto.CleanName(p[8:])
+				sessMu.Unlock()
+				announceClients()
+			}
 		case proto.MsgRecordGet:
 			go s.c.Send(proto.MsgRecord, true, []byte(strings.ToValidUTF8(recordText(), "?")))
 		case proto.MsgMouseMove:
@@ -1075,4 +1095,33 @@ func (v *vitals) line(s *session, now time.Time, w, h int, video bool, cache *ti
 		v.quiet++
 	}
 	*v = vitals{at: now, sentAt: sent, whole: whole, part: part, quiet: v.quiet}
+}
+
+// announceClients tells every client that can take it who is connected
+// (proto.MsgClients): each client by the name it gave, once however many
+// connections it has, in the order they connected. (Here every client
+// can work the keyboard and mouse, so none is marked as the one in
+// control.)
+func announceClients() {
+	sessMu.Lock()
+	list := make([]*session, 0, len(sessions))
+	for o := range sessions {
+		list = append(list, o)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].born.Before(list[j].born) })
+	all := make([]proto.Party, len(list))
+	for i, o := range list {
+		address := o.remote
+		if host, _, err := net.SplitHostPort(address); err == nil {
+			address = host
+		}
+		all[i] = proto.Party{Instance: o.instance, Name: o.clientName, Address: address}
+	}
+	sessMu.Unlock()
+	var none [8]byte
+	for i, o := range list {
+		if o.instance != none { // (a client that has said who it is can take being told)
+			o.c.Send(proto.MsgClients, true, proto.EncodeClients(proto.ClientsFor(all, i)))
+		}
+	}
 }
