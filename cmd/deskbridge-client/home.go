@@ -453,6 +453,19 @@ func paintHome(screen uintptr, cw, ch int) {
 			disc(hdc, l+sc(17), ty+sc(34), sc(4), dot)
 			drawText(hdc, state, l+sc(28), ty+sc(24), r-sc(12), ty+sc(44), look.muted, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
 		}
+		// Whether it can be reached through the internet relay, in the
+		// top corner of its picture (only when this client has a relay
+		// code: without one, no PC can).
+		if relayAddress != "" {
+			words, ink, wide := "Relay not set up", look.muted, sc(124)
+			if relayReady(c) {
+				words, ink, wide = "Relay ready", look.good, sc(100)
+			}
+			wide = min(wide, pr-pl-sc(12))
+			roundRect(hdc, pr-sc(6)-wide, pt+sc(6), pr-sc(6), pt+sc(26), sc(4), look.surface, look.surface)
+			glyph(hdc, hFontIconSmall, iconGlobe, pr-sc(6)-wide+sc(3), pt+sc(6), pr-sc(6)-wide+sc(21), pt+sc(26), ink)
+			drawText(hdc, words, pr-sc(6)-wide+sc(23), pt+sc(6), pr-sc(10), pt+sc(26), ink, dtSingle|dtVCentre|dtNoPrefix|dtEllipsis)
+		}
 		if where != "" && hot {
 			// On the card pointed at, the address shows in the corner of
 			// its picture.
