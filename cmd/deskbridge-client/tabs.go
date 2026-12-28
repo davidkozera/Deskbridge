@@ -1154,6 +1154,12 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 	case wmEraseBkgnd:
 		return 1
 	case wmSize:
+		// Everything along the strip is placed from its width (the icons
+		// from its right-hand end), so a new size means all of it must be
+		// drawn again. Left to itself Windows keeps what is on screen and
+		// asks only for the newly uncovered part, which leaves the icons
+		// where they were, and a second set where they now belong.
+		pInvalidateRect.Call(h, 0, 0)
 		placeTips()
 	case 0x0215: // WM_CAPTURECHANGED: something else took the mouse
 		heldTab, tabDragging = nil, false
