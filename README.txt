@@ -966,6 +966,20 @@ USING THE CLIENT
   awake (through the relay, say), then connect to the sleeping one. A
   Steam Deck running the Deskbridge server can do the passing on too.
 
+  And a third way, with no tab to open first (1.14.0-alpha.26): the
+  client asks your other saved PCs to send the wake-up, connected or
+  not. Each one it can reach, by its own address or through the relay,
+  broadcasts it on its own network and says that it did. So one PC
+  that is always on at home (a NAS running the Deskbridge server is
+  ideal) wakes the rest from anywhere. Nothing shows on those PCs and
+  nobody using them is disturbed. It needs their saved passwords, and
+  servers at 1.14.0-alpha.26 or newer: an older one is asked and does
+  nothing.
+  - "Wake up" asks them straight away, and its message then names the
+    ones that sent it (or says that none could).
+  - Connecting asks them only if the PC has not answered within three
+    seconds, since one that is awake needs none of it.
+
   What it depends on, which Deskbridge cannot change:
   - The packet cannot cross the internet by itself. Something awake on
     the sleeping PC's own network has to send it: this PC, or another

@@ -442,6 +442,20 @@ func serveMaintenance(tc *tls.Conn, remote string) {
 		switch t {
 		case proto.MsgPing:
 			s.c.Send(proto.MsgPong, true)
+		case proto.MsgWake:
+			// A client that is not connected to this PC otherwise, asking
+			// it to wake another on its network (the client asks every
+			// saved server it can reach), and to say that it did.
+			if macs := wake.Decode(p); macs != nil {
+				networks, err := wake.Send(macs)
+				if err != nil {
+					networks = 0
+					log.Printf("%s: a wake-up could not be sent: %v", remote, err)
+				} else {
+					log.Printf("%s: sent a wake-up for %s", remote, wake.Format(macs))
+				}
+				s.c.Send(proto.MsgWakeSent, true, []byte{byte(min(networks, 255))})
+			}
 		case proto.MsgUpdateBegin, proto.MsgUpdateData, proto.MsgUpdateEnd:
 			s.update.handle(s, t, p)
 		}
