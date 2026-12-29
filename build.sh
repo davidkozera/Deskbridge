@@ -52,6 +52,42 @@ if pkg-config --exists libpipewire-0.3; then
 	# RASPBERRY PI): built for the Pi's processor, and as its "pi" edition.
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=pi" -o dist/deskbridge-pi ./cmd/deskbridge-steamos
 	echo "Built dist/deskbridge-pi"
+	# And for a QNAP NAS showing HD Station (see README: QNAP NAS): its
+	# "qnap" edition, and the package App Center installs it from. The
+	# package is put together with QNAP's own kit, QDK (github.com/
+	# qnap-dev/QDK): say where a copy of it is with QDK_DIR, or have it in
+	# a folder called QDK beside this one. Without it only the program is
+	# built, which is all a NAS that already has the app needs to update.
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=qnap" -o dist/deskbridge-qnap ./cmd/deskbridge-steamos
+	echo "Built dist/deskbridge-qnap"
+	QDK_DIR="${QDK_DIR:-../QDK}"
+	if [ -f "$QDK_DIR/shared/bin/qbuild" ]; then
+		# App Center allows a version ten characters: 1.14.0-alpha.25
+		# becomes 1.14.0a25 there (as the server itself tells App Center
+		# after it updates: see qnap.go).
+		QVER=$(echo "$VERSION" | sed -e 's/-alpha\./a/' -e 's/-beta\./b/')
+		WORK=$(mktemp -d)
+		mkdir -p "$WORK/kit" "$WORK/app/x86_64" "$WORK/bin"
+		cp -r "$QDK_DIR/shared/." "$WORK/kit/"
+		printf 'QDK_VERSION=2.5.4\nQDK_PATH="%s"\n' "$WORK/kit" > "$WORK/kit/qdk.conf"
+		# The kit copies the app's files with rsync and says nothing if
+		# that fails, which would make a package with nothing in it: have
+		# it use cp, which is always there.
+		sed -i 's|local copy_cmd="/usr/bin/rsync --exclude=.svn $opts ${dir}/. build.$$/ 2>/dev/null"|local copy_cmd="/bin/cp -a ${dir}/. build.$$/"|' "$WORK/kit/bin/qbuild"
+		grep -q 'local copy_cmd="/bin/cp -a' "$WORK/kit/bin/qbuild" || { echo "QDK has changed: build.sh needs looking at."; exit 1; }
+		${CC:-gcc} -O2 -w -o "$WORK/bin/qpkg_encrypt" "$QDK_DIR/src/qpkg_encrypt.c"
+		cp -r qnap/. "$WORK/app/"
+		cp dist/deskbridge-qnap "$WORK/app/x86_64/"
+		sed -i "s/^QPKG_VER=.*/QPKG_VER=\"$QVER\"/" "$WORK/app/qpkg.cfg"
+		(cd "$WORK/app" && PATH="$WORK/bin:$PATH" QDK_PATH="$WORK/kit" bash "$WORK/kit/bin/qbuild" --build-arch x86_64 --build-dir out >"$WORK/log" 2>&1) || { cat "$WORK/log"; exit 1; }
+		cp "$WORK/app/out/Deskbridge_${QVER}_x86_64.qpkg" "dist/Deskbridge-$VERSION-QNAP.qpkg"
+		# (The server is some megabytes; a package much smaller has lost it.)
+		[ "$(wc -c < "dist/Deskbridge-$VERSION-QNAP.qpkg")" -gt 2000000 ] || { echo "The QNAP package came out without the server in it."; cat "$WORK/log"; exit 1; }
+		rm -rf "$WORK"
+		echo "Built dist/Deskbridge-$VERSION-QNAP.qpkg"
+	else
+		echo "Not building the QNAP package: QDK is not at $QDK_DIR."
+	fi
 else
 	echo "Not building the Steam Deck server: the PipeWire development files are not installed."
 fi

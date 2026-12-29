@@ -149,7 +149,9 @@ func saveDiagnostics() {
 				version = *v
 			}
 			kind := "Windows"
-			if l.pi.Load() {
+			if l.nas.Load() {
+				kind = "QNAP"
+			} else if l.pi.Load() {
 				kind = "Raspberry Pi"
 			} else if l.steamos.Load() {
 				kind = "Steam Deck"

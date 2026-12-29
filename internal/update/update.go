@@ -298,6 +298,32 @@ func VerifyPi(version string, program []byte, signature string) error {
 	return verifyMessage(trusted, version, piMessage(version, program), signature)
 }
 
+// QNAPAsset is the QNAP NAS server's file name in a release, and QNAPMark
+// what follows the version number in what such a server says its version
+// is. It is a Linux server like the Steam Deck's, built for a QNAP NAS
+// showing HD Station (see cmd/deskbridge-steamos's qnap.go); it takes an
+// update of its own, signed in its own name.
+const (
+	QNAPAsset = "deskbridge-qnap"
+	QNAPMark  = " (QNAP)"
+)
+
+func qnapMessage(version string, program []byte) []byte {
+	sum := sha256.Sum256(program)
+	return []byte("Deskbridge update v1 for QNAP\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// SignQNAP produces the signature file's contents for the QNAP server.
+func SignQNAP(seed []byte, version string, program []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(seed), qnapMessage(version, program)))
+}
+
+// VerifyQNAP checks that program is the genuine QNAP server of that
+// version.
+func VerifyQNAP(version string, program []byte, signature string) error {
+	return verifyMessage(trusted, version, qnapMessage(version, program), signature)
+}
+
 // RelayAsset is the relay's file name in a release: the program that runs
 // in the relay's container, for a relay to fetch and restart into (see
 // internal/selfupdate).
@@ -364,7 +390,12 @@ type Release struct {
 	relaySigURL  string
 	piURL        string // the Raspberry Pi server and its signature, if the version has them
 	piSigURL     string
+	qnapURL      string // the QNAP server and its signature, if the version has them
+	qnapSigURL   string
 }
+
+// HasQNAP reports whether the version includes a QNAP server.
+func (r Release) HasQNAP() bool { return r.qnapURL != "" && r.qnapSigURL != "" }
 
 // HasPi reports whether the version includes a Raspberry Pi server.
 func (r Release) HasPi() bool { return r.piURL != "" && r.piSigURL != "" }
@@ -444,6 +475,10 @@ func fromDoc(doc releaseDoc) (Release, error) {
 			r.piURL = a.URL
 		case PiAsset + ".sig":
 			r.piSigURL = a.URL
+		case QNAPAsset:
+			r.qnapURL = a.URL
+		case QNAPAsset + ".sig":
+			r.qnapSigURL = a.URL
 		case RelayAsset:
 			r.relayURL = a.URL
 		case RelayAsset + ".sig":
@@ -576,6 +611,27 @@ func DownloadRelay(ctx context.Context, r Release) (program []byte, err error) {
 		return nil, err
 	}
 	return program, nil
+}
+
+// DownloadQNAP fetches a release's QNAP server and its signature, and
+// checks the one against the other.
+func DownloadQNAP(ctx context.Context, r Release) (program []byte, signature string, err error) {
+	if !r.HasQNAP() {
+		return nil, "", errors.New("version " + r.Version + " has no QNAP server")
+	}
+	sig, err := get(ctx, r.qnapSigURL, 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the signature: %w", err)
+	}
+	program, err = get(ctx, r.qnapURL, MaxInstaller)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the QNAP server: %w", err)
+	}
+	signature = string(bytes.TrimSpace(sig))
+	if err := VerifyQNAP(r.Version, program, signature); err != nil {
+		return nil, "", err
+	}
+	return program, signature, nil
 }
 
 // DownloadPi fetches a release's Raspberry Pi server and its signature,

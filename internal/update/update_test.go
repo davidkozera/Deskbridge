@@ -304,3 +304,22 @@ func TestPiSignature(t *testing.T) {
 		t.Fatal("a Steam Deck signature passed for a Raspberry Pi")
 	}
 }
+
+// A QNAP NAS's update passes only for a QNAP NAS.
+func TestQNAPSignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := trusted
+	trusted = base64.StdEncoding.EncodeToString(pub)
+	defer func() { trusted = old }()
+	program := []byte("\x7fELF the QNAP server")
+	sig := SignQNAP(priv.Seed(), "1.14.0", program)
+	if err := VerifyQNAP("1.14.0", program, sig); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyQNAP("1.14.1", program, sig) == nil || VerifySteamOS("1.14.0", program, sig) == nil || VerifyPi("1.14.0", program, sig) == nil || Verify("1.14.0", program, sig) == nil || VerifyRelay("1.14.0", program, sig) == nil {
+		t.Fatal("a QNAP signature passed for something else")
+	}
+	if VerifyQNAP("1.14.0", program, SignSteamOS(priv.Seed(), "1.14.0", program)) == nil || VerifyQNAP("1.14.0", program, SignPi(priv.Seed(), "1.14.0", program)) == nil {
+		t.Fatal("another server's signature passed for a QNAP")
+	}
+}

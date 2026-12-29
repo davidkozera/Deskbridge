@@ -244,6 +244,13 @@ func detect() (mode int, display, xauthority string) {
 		// straight to the display, and that is where it is read from.
 		return modeDirect, "", ""
 	}
+	if isQNAP() {
+		// A NAS shows HD Station's display, if it is running (see qnap.go).
+		if len(findX()) > 0 {
+			return modeDesktopX11, "", ""
+		}
+		return modeNone, "", ""
+	}
 	entries, _ := os.ReadDir("/proc")
 	uid := os.Getuid()
 	var kwinX11, kwinWayland, plasma, gamescope string
@@ -326,14 +333,22 @@ func (s *screen) run() {
 		case modeGame:
 			s.runGame()
 		case modeDesktopX11:
-			s.runX11(display, xauthority)
+			if isQNAP() {
+				s.runHD()
+			} else {
+				s.runX11(display, xauthority)
+			}
 		case modeDesktopWayland:
 			s.runWayland()
 		case modeDirect:
 			s.runDirect()
 		default:
 			s.setInput(nil)
-			s.say("Screen: none found.", "The Steam Deck is between modes, or showing something this server does not know. Waiting.")
+			if isQNAP() {
+				s.say("Screen: none found.", noHDStation())
+			} else {
+				s.say("Screen: none found.", "The Steam Deck is between modes, or showing something this server does not know. Waiting.")
+			}
 			time.Sleep(2 * time.Second)
 		}
 	}
@@ -359,9 +374,16 @@ func (s *screen) runX11(display, xauthority string) {
 		return
 	}
 	log.Printf("screen: Desktop mode, display %s, %dx%d", display, x.w, x.h)
-	s.say("Screen: Desktop mode (X11).", "")
+	s.watchX11(x, "Screen: Desktop mode (X11).", "The Desktop mode display")
+}
+
+// watchX11 shows an X display, already connected to, until nobody is
+// watching, the computer is doing something else, or the display goes.
+func (s *screen) watchX11(x *x11, how, name string) {
+	defer x.close()
+	s.say(how, "")
 	if x.xtest == 0 {
-		s.sayInput("The Desktop mode display lacks the XTEST extension, so the keyboard and mouse cannot be worked. The screen can still be watched.")
+		s.sayInput(name + " lacks the XTEST extension, so the keyboard and mouse cannot be worked. The screen can still be watched.")
 	} else {
 		s.sayInput("")
 	}

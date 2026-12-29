@@ -92,7 +92,14 @@ func TestThroughRelay(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// The server hears it is connected a moment before the relay
+			// has it on its books, so a caller this quick may be told it
+			// is not there yet: try again for a little while.
 			nc, err := Connect(ctx, address, key, id)
+			for until := time.Now().Add(3 * time.Second); err != nil && time.Now().Before(until); {
+				time.Sleep(50 * time.Millisecond)
+				nc, err = Connect(ctx, address, key, id)
+			}
 			if err != nil {
 				t.Error(err)
 				return

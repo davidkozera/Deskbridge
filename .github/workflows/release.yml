@@ -76,10 +76,20 @@ jobs:
       - name: Get what the Steam Deck server is built with
         run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev
 
+      # QNAP's kit for making the package App Center installs (see
+      # build.sh), by exact commit for the same reason as the actions above.
+      - name: Get what the QNAP package is built with
+        run: |
+          git init -q ../QDK
+          cd ../QDK
+          git fetch -q --depth 1 https://github.com/qnap-dev/QDK.git 7b038f7ad81304cc3a05792c338b01ab4e2e27f7
+          git checkout -q FETCH_HEAD
+
       - name: Build
         run: |
           ./build.sh
           test -f dist/deskbridge-steamos || { echo "::error::The Steam Deck server was not built."; exit 1; }
+          test -f "dist/Deskbridge-${{ steps.version.outputs.version }}-QNAP.qpkg" || { echo "::error::The QNAP package was not built."; exit 1; }
 
       - name: Sign
         env:
@@ -89,6 +99,7 @@ jobs:
           go run ./tools/sign -steamos -version "${{ steps.version.outputs.version }}" dist/deskbridge-steamos
           go run ./tools/sign -relay -version "${{ steps.version.outputs.version }}" dist/deskbridge-relay
           go run ./tools/sign -pi -version "${{ steps.version.outputs.version }}" dist/deskbridge-pi
+          go run ./tools/sign -qnap -version "${{ steps.version.outputs.version }}" dist/deskbridge-qnap
 
       # The relay as a container image, for whoever hosts one (see README:
       # INTERNET). Tagged with the version, and with the channel's name
@@ -133,6 +144,9 @@ jobs:
             "dist/deskbridge-relay.sig" \
             "dist/deskbridge-pi" \
             "dist/deskbridge-pi.sig" \
+            "dist/deskbridge-qnap" \
+            "dist/deskbridge-qnap.sig" \
+            "dist/Deskbridge-$V-QNAP.qpkg" \
             --target "$GITHUB_SHA" \
             --title "Deskbridge $V" \
             --notes "$NOTES" \

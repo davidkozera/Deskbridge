@@ -86,7 +86,14 @@ func dialX11(display, xauthority string) (*x11, error) {
 	if _, err := strconv.Atoi(num); err != nil {
 		return nil, errors.New("not a local display: " + display)
 	}
-	nc, err := net.DialTimeout("unix", "/tmp/.X11-unix/X"+num, 3*time.Second)
+	return dialX11At("/tmp/.X11-unix/X"+num, num, xauthority)
+}
+
+// dialX11At connects to the display with the given number through the
+// given socket: its file, wherever that is, or (beginning with "@") its
+// name that is not a file.
+func dialX11At(socket, num, xauthority string) (*x11, error) {
+	nc, err := net.DialTimeout("unix", socket, 3*time.Second)
 	if err != nil {
 		return nil, err
 	}
