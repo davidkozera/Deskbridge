@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"time"
 
 	"deskbridge/internal/ffenc"
 	"deskbridge/internal/recorder"
@@ -157,12 +158,35 @@ func (h *soundHub) spread(chunk []byte) {
 	}
 }
 
+// later has recording tried again in a while, if anyone is still
+// listening: on a NAS the sound system being recorded from may not be
+// running yet, and may start at any time. Callers hold mu.
+func (h *soundHub) later() {
+	time.AfterFunc(15*time.Second, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.cmd == nil && !h.failed && len(h.listeners) > 0 {
+			h.start()
+		}
+	})
+}
+
 func (h *soundHub) start() {
 	cmd := exec.Command("parec", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20",
 		"--client-name=Deskbridge", "-d", "@DEFAULT_MONITOR@")
 	cmd.Env = os.Environ()
 	if os.Getenv("XDG_RUNTIME_DIR") == "" {
 		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Getuid()))
+	}
+	if isQNAP() {
+		// On a NAS the sound is HD Station's, recorded with HD Station's
+		// own recorder (see qnap.go).
+		var err error
+		if cmd, err = hdRecorder(); err != nil {
+			log.Print("sound: none: ", err)
+			h.later()
+			return
+		}
 	}
 	out, err := cmd.StdoutPipe()
 	if err == nil {
@@ -188,7 +212,9 @@ func (h *soundHub) start() {
 		h.mu.Lock()
 		if h.cmd == cmd {
 			h.cmd = nil
-			if !got {
+			if !got && isQNAP() {
+				h.later()
+			} else if !got {
 				log.Print("sound: recording gave nothing; sound is off until the server restarts")
 				h.failed = true
 			} else if len(h.listeners) > 0 {

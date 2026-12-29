@@ -168,19 +168,19 @@ func updatePlan() (target string, client bool, live []liveServer, rest []savedSe
 	}
 	// A Steam Deck is only counted if that version is known to have a
 	// Steam Deck server (Mainline versions do not, so far).
-	deckToo, piToo := false, false
+	deckToo, piToo, nasToo := false, false, false
 	if r := latestRelease.Load(); r != nil && r.rel.Version == target {
-		deckToo, piToo = r.rel.HasSteamOS(), r.rel.HasPi() // (and the same for a Raspberry Pi)
+		deckToo, piToo, nasToo = r.rel.HasSteamOS(), r.rel.HasPi(), r.rel.HasQNAP() // (and the same for a Raspberry Pi and a QNAP NAS)
 	}
 	for _, tb := range tabs {
 		if l := tb.l; l != nil {
-			takes := !l.steamos.Load() || (l.pi.Load() && piToo) || (!l.pi.Load() && deckToo)
+			takes := !l.steamos.Load() || (l.pi.Load() && piToo) || (l.nas.Load() && nasToo) || (!l.pi.Load() && !l.nas.Load() && deckToo)
 			if v := l.version.Load(); v != nil && update.Allowed(*v, target) && takes {
 				live = append(live, liveServer{l, tb.target.name})
 			}
 		}
 	}
-	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo, piToo)
+	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo, piToo, nasToo)
 }
 
 // packages is what a version is made of: the setup program, for Windows
@@ -194,10 +194,15 @@ type packages struct {
 	deck          []byte // nil if the version has none, or none was needed
 	piSignature   string
 	pi            []byte // the same, for a Raspberry Pi
+	nasSignature  string
+	nas           []byte // the same, for a QNAP NAS
 }
 
 // linuxKind names a kind of Linux server.
-func linuxKind(pi bool) string {
+func linuxKind(pi, nas bool) string {
+	if nas {
+		return "QNAP"
+	}
 	if pi {
 		return "Raspberry Pi"
 	}
@@ -205,7 +210,10 @@ func linuxKind(pi bool) string {
 }
 
 // suited picks the update for a kind of server.
-func (p *packages) suited(steamos, pi bool) (signature string, program []byte, ok bool) {
+func (p *packages) suited(steamos, pi, nas bool) (signature string, program []byte, ok bool) {
+	if nas {
+		return p.nasSignature, p.nas, p.nas != nil
+	}
 	if pi {
 		return p.piSignature, p.pi, p.pi != nil
 	}
@@ -443,14 +451,22 @@ func startUpdate() {
 		pk := &packages{version: target, signature: signature, installer: installer}
 		// A Steam Deck takes its own update, fetched only if one of the
 		// servers is a Steam Deck.
-		decks, pis := false, false
+		decks, pis, nases := false, false, false
 		for _, s := range live {
-			decks = decks || (s.l.steamos.Load() && !s.l.pi.Load())
+			decks = decks || (s.l.steamos.Load() && !s.l.pi.Load() && !s.l.nas.Load())
 			pis = pis || s.l.pi.Load()
+			nases = nases || s.l.nas.Load()
 		}
 		for _, o := range rest {
-			decks = decks || (o.steamos && !o.pi)
+			decks = decks || (o.steamos && !o.pi && !o.nas)
 			pis = pis || o.pi
+			nases = nases || o.nas
+		}
+		if nases && rel.HasQNAP() {
+			if pk.nas, pk.nasSignature, err = update.DownloadQNAP(ctx, rel); err != nil {
+				pk.nas = nil // said for each QNAP NAS below
+				updateProgress("The QNAP update could not be downloaded: " + err.Error() + ". Carrying on with the rest...")
+			}
 		}
 		if pis && rel.HasPi() {
 			if pk.pi, pk.piSignature, err = update.DownloadPi(ctx, rel); err != nil {
@@ -542,9 +558,9 @@ func startUpdate() {
 // its verdict, which it returns as the end of a sentence about that PC.
 func pushUpdate(l *link, pk *packages) string {
 	version := pk.version
-	signature, installer, ok := pk.suited(l.steamos.Load(), l.pi.Load())
+	signature, installer, ok := pk.suited(l.steamos.Load(), l.pi.Load(), l.nas.Load())
 	if !ok {
-		return "was not updated: version " + version + " has no " + linuxKind(l.pi.Load()) + " server."
+		return "was not updated: version " + version + " has no " + linuxKind(l.pi.Load(), l.nas.Load()) + " server."
 	}
 	select { // forget any stale answer
 	case <-l.updateResult:

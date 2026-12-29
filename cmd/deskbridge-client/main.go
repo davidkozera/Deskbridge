@@ -264,6 +264,7 @@ type link struct {
 	canWake     atomic.Bool            // it can send wake-ups for other PCs
 	steamos     atomic.Bool            // the server is a Linux one (a Steam Deck or a Raspberry Pi), which takes an update of its own
 	pi          atomic.Bool            // ... and of those, a Raspberry Pi
+	nas         atomic.Bool            // ... or a QNAP NAS
 	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs      atomic.Int32           // and its round trip, 0 until measured
 	pong        atomic.Bool            // the server answers pings, so silence means the link is dead
@@ -900,7 +901,9 @@ func refreshVersionLine() {
 		server = "version not reported" // servers older than 1.1.0 do not say
 		if v := l.version.Load(); v != nil {
 			server = *v
-			if l.pi.Load() {
+			if l.nas.Load() {
+				server += " (QNAP)"
+			} else if l.pi.Load() {
 				server += " (Raspberry Pi)"
 			} else if l.steamos.Load() {
 				server += " (Steam Deck)"
@@ -1801,8 +1804,13 @@ func receiver(l *link) {
 				if !deck {
 					v, pi = strings.CutSuffix(v, update.PiMark) // a Raspberry Pi marks its version too
 				}
-				l.steamos.Store(deck || pi)
+				nas := false
+				if !deck && !pi {
+					v, nas = strings.CutSuffix(v, update.QNAPMark) // and so does a QNAP NAS
+				}
+				l.steamos.Store(deck || pi || nas)
 				l.pi.Store(pi)
+				l.nas.Store(nas)
 				l.version.Store(&v)
 				pPostMessage.Call(hMain, wmUpdateInfo, 0, 0)
 			case proto.NoticeReplaced:

@@ -92,7 +92,7 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 			case update.Verify(u.version, data, u.signature) == nil:
 				// The genuine setup program, but the one for Windows.
 				u.refuse("it is a " + deviceName() + " and was sent the Windows setup program. Update the Deskbridge client first; newer ones send a " + deviceName() + " its own update.")
-			case update.VerifySteamOS(u.version, data, u.signature) == nil || update.VerifyPi(u.version, data, u.signature) == nil:
+			case update.VerifySteamOS(u.version, data, u.signature) == nil || update.VerifyPi(u.version, data, u.signature) == nil || update.VerifyQNAP(u.version, data, u.signature) == nil:
 				// Genuine, but for the other kind of Linux server.
 				u.refuse("it is a " + deviceName() + " and was sent the update for another kind of computer. Update the Deskbridge client first.")
 			default:
@@ -124,6 +124,9 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 func verifyOwn(version string, program []byte, signature string) error {
 	if isPi() {
 		return update.VerifyPi(version, program, signature)
+	}
+	if isQNAP() {
+		return update.VerifyQNAP(version, program, signature)
 	}
 	return update.VerifySteamOS(version, program, signature)
 }

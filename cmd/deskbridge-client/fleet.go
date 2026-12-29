@@ -47,6 +47,7 @@ type savedServer struct {
 	version                    string
 	steamos                    bool // it is a Linux server (a Steam Deck or a Raspberry Pi), which takes a different update
 	pi                         bool // ... and of those, a Raspberry Pi
+	nas                        bool // ... or a QNAP NAS
 }
 
 func (o savedServer) key() string { return strings.ToLower(net.JoinHostPort(o.host, o.port)) }
@@ -106,7 +107,7 @@ func checkServers() {
 				m, state := openMaintenance(*o, false)
 				o.state = state
 				if m != nil {
-					o.version, o.steamos, o.pi = m.version, m.steamos, m.pi
+					o.version, o.steamos, o.pi, o.nas = m.version, m.steamos, m.pi, m.nas
 					m.close()
 				}
 				// An old server and a wrong password look the same from
@@ -134,7 +135,7 @@ func checkServers() {
 //
 // deckToo says whether target has a Steam Deck server; if not, saved Steam
 // Decks are left out.
-func behind(target string, deckToo, piToo bool) []savedServer {
+func behind(target string, deckToo, piToo, nasToo bool) []savedServer {
 	list := savedServers.Load()
 	if list == nil {
 		return nil
@@ -147,7 +148,7 @@ func behind(target string, deckToo, piToo bool) []savedServer {
 	}
 	var out []savedServer
 	for _, o := range *list {
-		if connected[o.key()] || (o.steamos && !o.pi && !deckToo) || (o.pi && !piToo) {
+		if connected[o.key()] || (o.steamos && !o.pi && !o.nas && !deckToo) || (o.pi && !piToo) || (o.nas && !nasToo) {
 			continue
 		}
 		switch o.state {
@@ -172,6 +173,7 @@ type maintenance struct {
 	version string // empty if the server did not say
 	steamos bool   // it is a Linux server (a Steam Deck or a Raspberry Pi)
 	pi      bool   // ... and of those, a Raspberry Pi
+	nas     bool   // ... or a QNAP NAS
 	result  chan []byte
 	done    chan struct{}
 }
@@ -244,6 +246,10 @@ func openMaintenance(o savedServer, takeOver bool) (*maintenance, int) {
 			m.version, m.pi = strings.CutSuffix(v, update.PiMark)
 			m.steamos = m.pi
 		}
+		if !m.steamos {
+			m.version, m.nas = strings.CutSuffix(v, update.QNAPMark)
+			m.steamos = m.nas
+		}
 	case <-m.done:
 		m.close()
 		return nil, serverUnreachable
@@ -298,10 +304,10 @@ func updateServer(o savedServer, pk *packages) (string, savedServer) {
 		return o.name + ": its saved password was not accepted.", o
 	}
 	defer m.close()
-	o.version, o.steamos, o.pi = m.version, m.steamos, m.pi
-	signature, installer, ok := pk.suited(m.steamos, m.pi)
+	o.version, o.steamos, o.pi, o.nas = m.version, m.steamos, m.pi, m.nas
+	signature, installer, ok := pk.suited(m.steamos, m.pi, m.nas)
 	if !ok {
-		return o.name + ": not updated: version " + version + " has no " + linuxKind(m.pi) + " server.", o
+		return o.name + ": not updated: version " + version + " has no " + linuxKind(m.pi, m.nas) + " server.", o
 	}
 	if m.version != "" && !update.Allowed(m.version, version) {
 		if m.version == version {
@@ -337,7 +343,7 @@ func updateServers(list []savedServer, pk *packages) string {
 		for _, a := range after {
 			for j := range merged {
 				if merged[j].key() == a.key() {
-					merged[j].state, merged[j].version, merged[j].steamos, merged[j].pi = a.state, a.version, a.steamos, a.pi
+					merged[j].state, merged[j].version, merged[j].steamos, merged[j].pi, merged[j].nas = a.state, a.version, a.steamos, a.pi, a.nas
 				}
 			}
 		}

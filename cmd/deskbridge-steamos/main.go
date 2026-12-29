@@ -47,6 +47,9 @@ func home() string {
 }
 
 func installDir() string {
+	if isQNAP() {
+		return qnapDir() // (an app from App Center keeps everything in its own folder)
+	}
 	if isPi() {
 		return "/opt/deskbridge" // (a service of the whole system there, not of one user: see pi.go)
 	}
@@ -54,6 +57,9 @@ func installDir() string {
 }
 func installedExe() string { return filepath.Join(installDir(), programName()) }
 func configDir() string {
+	if isQNAP() {
+		return filepath.Join(qnapDir(), "config")
+	}
 	if isPi() {
 		return "/etc/deskbridge"
 	}
@@ -398,6 +404,15 @@ func relayInfo() []byte {
 
 func run() {
 	pw := readPassword()
+	if pw == "" && isQNAP() {
+		// Started by App Center, with nobody to ask: make a strong one,
+		// which "password show" (see README) tells the person.
+		pw = newPassword()
+		if err := savePassword(pw); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not save a password:", err)
+			os.Exit(1)
+		}
+	}
 	if pw == "" {
 		fmt.Fprintln(os.Stderr, "No password is set. Run:  "+programName()+" install   (or: "+programName()+" password)")
 		os.Exit(1)
@@ -424,6 +439,9 @@ func run() {
 	if isPi() {
 		piStarting()
 	}
+	if isQNAP() {
+		qnapStarting()
+	}
 	go scr.run()
 	relayMu.Lock()
 	relayServe = func(nc net.Conn) { serve(nc, cfg, key) }
@@ -446,6 +464,33 @@ func main() {
 	cmd := "run"
 	if len(os.Args) > 1 {
 		cmd = strings.TrimLeft(os.Args[1], "-")
+	}
+	if isQNAP() {
+		switch cmd {
+		case "start":
+			qnapStart()
+			return
+		case "stop":
+			if qnapStop() {
+				fmt.Println("Deskbridge stopped.")
+			} else {
+				fmt.Println("Deskbridge was not running.")
+			}
+			return
+		case "restart":
+			qnapStop()
+			qnapStart()
+			return
+		case "status":
+			qnapStatus()
+			return
+		case "probe":
+			qnapProbe()
+			return
+		case "install", "uninstall":
+			fmt.Println("On a QNAP NAS, Deskbridge is installed and removed in App Center (Install Manually, with the .qpkg file).")
+			return
+		}
 	}
 	switch cmd {
 	case "run":
@@ -502,7 +547,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, "Could not save the password:", err)
 			os.Exit(1)
 		}
-		if out, _ := systemctl("is-active", unitName); out == "active" {
+		if isQNAP() {
+			qnapRestartIfRunning()
+		} else if out, _ := systemctl("is-active", unitName); out == "active" {
 			systemctl("restart", unitName)
 		}
 		if how == "" {

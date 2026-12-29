@@ -33,6 +33,7 @@ func main() {
 	steamos := flag.Bool("steamos", false, "the file is the Steam Deck server, not the Windows setup program")
 	relay := flag.Bool("relay", false, "the file is the relay, not the Windows setup program")
 	pi := flag.Bool("pi", false, "the file is the Raspberry Pi server, not the Windows setup program")
+	qnap := flag.Bool("qnap", false, "the file is the QNAP server, not the Windows setup program")
 	flag.Parse()
 
 	if *genkey {
@@ -70,6 +71,9 @@ func main() {
 	}
 	if *pi {
 		sig, check = update.SignPi(seed, *version, installer), update.VerifyPi
+	}
+	if *qnap {
+		sig, check = update.SignQNAP(seed, *version, installer), update.VerifyQNAP
 	}
 	if err := check(*version, installer, sig); err != nil {
 		fail("the private key does not match the public key built into Deskbridge (internal/update/key.go)")

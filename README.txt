@@ -564,6 +564,103 @@ RASPBERRY PI
   mouse, which nothing on such a Pi uses; and controllers other than
   Xbox ones at the PC.
 
+QNAP NAS
+  Deskbridge for a QNAP NAS shows HD Station (HybridDesk Station): the
+  screen the NAS puts out of its HDMI port, with QNAP's own desktop of
+  apps on it. A Deskbridge client on a Windows PC connects to the NAS
+  like any other server and sees that screen, works it with the mouse
+  and keyboard, and hears it. New in 1.14.0-alpha.25, built for NAS
+  models with an Intel or AMD processor (such as the TVS-682) running
+  QTS 5, and not yet tried on a real NAS: see "If something is wrong"
+  below.
+
+  What you need on the NAS:
+    - HD Station, installed and started (App Center). Its screen is
+      the only desktop a NAS has; Deskbridge adds nothing of its own.
+    - Something on the HDMI port. HD Station may not start its screen,
+      or may give it a small size, with nothing plugged in: a
+      television, a monitor or an HDMI dummy plug all do. The size of
+      the picture is whatever HD Station chose for what is plugged in.
+
+  To install:
+    1. Download Deskbridge-VERSION-QNAP.qpkg from the release of the
+       version wanted (the one your client says it is):
+         https://github.com/davidkozera/Deskbridge/releases
+    2. In QTS open App Center. The package is not signed by QNAP, so
+       first allow that: the gear at the top right > General > "Allow
+       installation of applications without a valid digital signature".
+    3. Click the "Install Manually" button (top right), choose the
+       .qpkg file, and click Install. Deskbridge starts by itself, now
+       and whenever the NAS starts.
+    4. Get the password it made for itself. Sign in to the NAS over
+       SSH as an administrator (Control Panel > Network & File Services
+       > Telnet / SSH turns SSH on) and run:
+         sudo /etc/init.d/Deskbridge.sh password show
+    5. In the client, connect to the NAS's address with that password.
+  If QuFirewall is on, allow TCP port 47600 from your network.
+
+  It runs as the NAS's administrator, as apps on a NAS do, and keeps
+  everything in its own folder: the program, the password and relay
+  settings (in "config"), and log.txt. Removing it in App Center
+  removes all of that.
+
+  The screen is read from HD Station's display, and the mouse and
+  keyboard are worked through it; nothing in HD Station or QTS is
+  changed. HD Station is found by looking for its display among the
+  running programs, so it does not matter which volume it is on.
+  Containers that run a display of their own are passed over.
+
+  Sound is whatever HD Station is playing, recorded with HD Station's
+  own sound system. If HD Station is not playing through a sound
+  system at the time (nothing has made a sound yet), there is none to
+  record: the server looks again every quarter of a minute while a
+  client is listening.
+
+  Video. Things that are still cost almost nothing. Things that move
+  (a film in a browser or Plex) are sent as video when the NAS has an
+  ffmpeg that can encode it, and as changed areas when it has not,
+  which is noticeably less smooth. The server uses the first that
+  works of: a file called ffmpeg in its own folder, then the NAS's
+  own. Which it found, and what that can encode, is in log.txt and in
+  the answer to "probe" below. Two of the NAS's processor cores at
+  most are given to encoding.
+
+  For managing the NAS itself, add a browser (Chrome or Firefox) from
+  HD Station's own list of apps, and open QTS in it at
+  http://127.0.0.1:8080 (or whichever port your NAS uses): that gives
+  you App Center, Container Station, File Station and firmware updates
+  in the remote screen. Plex has an HD Station app of its own.
+
+  From SSH, as an administrator:
+    sudo /etc/init.d/Deskbridge.sh status          what is running, the
+                                                   password, the screen
+    sudo /etc/init.d/Deskbridge.sh password show   the password
+    sudo /etc/init.d/Deskbridge.sh password        make a new password
+    sudo /etc/init.d/Deskbridge.sh password choose type one of your own
+    sudo /etc/init.d/Deskbridge.sh probe           see below
+  Starting, stopping and removing are done in App Center.
+
+  If something is wrong. Run "probe": it lists the displays found
+  running on the NAS and how each was started, tries to get onto the
+  likeliest, saves a picture of what it read (deskbridge-screen-1.png
+  in the app's folder) and tries the sound recorder and the video
+  encoder. Its answer and the end of log.txt say what a NAS does that
+  was not expected. It shows no password.
+    - "HD Station is installed but its screen is not running": plug
+      something into the HDMI port, then stop and start HD Station in
+      App Center.
+    - A picture, but small (such as 1024x768): HD Station found no
+      display to size itself for; use the dummy plug.
+    - The wrong screen (a container's): stop that container, or send
+      the "probe" answer so that the choice can be made better.
+
+  Updating is done from the client like any other server (see
+  UPDATING): the NAS takes its own update, signed in its own name, and
+  restarts into it. App Center then shows the new version in its short
+  form (1.14.0-alpha.25 is 1.14.0a25 there). Installing a newer .qpkg
+  over it by hand works too, and keeps the password.
+
+
 UPDATING
   New versions are published at
   https://github.com/davidkozera/Deskbridge/releases

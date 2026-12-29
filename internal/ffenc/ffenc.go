@@ -94,9 +94,17 @@ var (
 	program     string
 )
 
+// Program, if set before anything here is first used, is the ffmpeg to
+// run, for a computer where it is not among the programs found by name.
+var Program string
+
 // Available reports whether ffmpeg is installed.
 func Available() bool {
-	programOnce.Do(func() { program, _ = exec.LookPath("ffmpeg") })
+	programOnce.Do(func() {
+		if program = Program; program == "" {
+			program, _ = exec.LookPath("ffmpeg")
+		}
+	})
 	return program != ""
 }
 
