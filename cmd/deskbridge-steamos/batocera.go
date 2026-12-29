@@ -149,7 +149,27 @@ func wantHalf() bool {
 	if _, err := os.Stat(fullSizeFile()); err == nil {
 		return false
 	}
+	// Nor if a client that is connected has asked for full size: every
+	// client is shown the one picture, so one asking is enough.
+	sessMu.Lock()
+	for s := range sessions {
+		if s.fullGames.Load() {
+			sessMu.Unlock()
+			return false
+		}
+	}
+	sessMu.Unlock()
 	return gameRunning()
+}
+
+// gameSizeFeature is what a Batocera server adds to the second byte of
+// the features it tells a client of: that games are shown at half size,
+// and that the client may ask otherwise.
+func gameSizeFeature() byte {
+	if isBatocera() {
+		return proto.Feat2GameSize
+	}
+	return 0
 }
 
 // grimOnce takes one picture with grim: the pixels as blue, green, red

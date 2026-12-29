@@ -33,6 +33,16 @@ const (
 	// MsgIAm and sends MsgClients.
 	Feat2Clients = 1
 
+	// Feat2GameSize, in the second byte of MsgFeatures: the server shows
+	// games at half size unless a client asks otherwise, and takes
+	// MsgGameSize. (A Batocera server: see cmd/deskbridge-steamos's
+	// batocera.go.)
+	Feat2GameSize = 2
+	// MsgGameSize, client to server: one byte, 1 to have games shown at
+	// full size for as long as this client is connected, 0 to leave the
+	// server to show them at half size.
+	MsgGameSize = 75
+
 	ClientYou       = 1 // this entry is the client being told
 	ClientInControl = 2 // this client has the keyboard and mouse (on servers where one at a time does)
 

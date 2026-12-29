@@ -52,6 +52,9 @@ type tab struct {
 	target   target
 	remember bool  // "Remember password" as it stood when the connection was started
 	l        *link // the live connection; nil while connecting, reconnecting or stopped
+	// Games at full size, for a connection that is not saved (a saved
+	// one keeps this with it: see gamesize.go).
+	fullGames bool
 
 	connecting        bool // an attempt is under way
 	reconnecting      bool // attempts keep being made until one works

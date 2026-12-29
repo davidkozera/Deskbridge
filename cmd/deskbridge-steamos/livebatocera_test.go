@@ -44,6 +44,9 @@ func TestLiveBatocera(t *testing.T) {
 				}
 			case proto.MsgFeatures:
 				pad = len(m.p) >= 1 && m.p[0]&proto.FeatPad != 0
+				if len(m.p) < 2 || m.p[1]&proto.Feat2GameSize == 0 {
+					t.Fatalf("it does not say that the size of games can be asked for (%v)", m.p)
+				}
 			case proto.MsgAudio:
 				sound += len(m.p)
 			case proto.MsgFrameEnd:
@@ -67,6 +70,7 @@ func TestLiveBatocera(t *testing.T) {
 	}
 	// A controller's state and a pointer move are taken without harm
 	// (there is nothing here to make the devices with).
+	a.c.Send(proto.MsgGameSize, true, []byte{1}) // (the script looks for this in the server's log)
 	a.c.Send(proto.MsgPad, true, make([]byte, 12))
 	a.c.Send(proto.MsgMouseMove, true, []byte{10, 0, 10, 0})
 	a.c.Send(proto.MsgPing, true)

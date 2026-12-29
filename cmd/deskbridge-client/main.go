@@ -266,6 +266,7 @@ type link struct {
 	pi          atomic.Bool            // ... and of those, a Raspberry Pi
 	nas         atomic.Bool            // ... or a QNAP NAS
 	bato        atomic.Bool            // ... or a Raspberry Pi running Batocera
+	gameSize    atomic.Bool            // it shows games at half size unless asked not to (proto.Feat2GameSize)
 	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs      atomic.Int32           // and its round trip, 0 until measured
 	pong        atomic.Bool            // the server answers pings, so silence means the link is dead
@@ -1691,6 +1692,10 @@ func receiver(l *link) {
 			if len(p) >= 2 && p[1]&proto.Feat2Clients != 0 {
 				sayWhoIAm(l) // and it will say who is connected
 			}
+			if len(p) >= 2 && p[1]&proto.Feat2GameSize != 0 {
+				l.gameSize.Store(true)
+				pPostMessage.Call(hMain, wmGameSize, l.id, 0) // told what this connection is set to (see gamesize.go)
+			}
 		case proto.MsgClients:
 			if list, ok := proto.DecodeClients(p); ok {
 				l.clients.Store(&list)
@@ -2000,6 +2005,11 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 	case wmRelayInfo: // wParam: the connection whose server said how it is reached through the relay
 		if tb := tabOfLink(wParam); tb != nil {
 			relayInfoArrived(tb)
+		}
+		return 0
+	case wmGameSize: // wParam: a connection whose server shows games at half size unless asked
+		if tb := tabOfLink(wParam); tb != nil {
+			sendGameSize(tb)
 		}
 		return 0
 	case wmWakeLater:
