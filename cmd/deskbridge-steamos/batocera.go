@@ -49,6 +49,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"deskbridge/internal/ffenc"
@@ -487,6 +488,11 @@ func encoderLab(say func(format string, a ...any)) {
 		cmd.Env = sessionEnv()
 		var said bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &said, &said
+		// Stopped together with anything it started, and not waited on
+		// for ever: a helper it leaves behind would otherwise keep what
+		// it says open, and the wait for that would never end.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.WaitDelay = 2 * time.Second
 		began := time.Now()
 		if err := cmd.Start(); err != nil {
 			say("Encoder trial %s: could not be started: %v", name, err)
@@ -502,6 +508,7 @@ func encoderLab(say func(format string, a ...any)) {
 				result = "failed (" + err.Error() + ")"
 			}
 		case <-time.After(wait):
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			cmd.Process.Kill()
 			<-done
 			result = "did not finish in " + wait.String() + " and was stopped"
@@ -513,19 +520,34 @@ func encoderLab(say func(format string, a ...any)) {
 			}
 		}
 		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(said.String(), "\r", "\n")), "\n")
+		keep := 6
+		if strings.HasPrefix(name, "E") {
+			keep = 60 // (lists, wanted whole)
+		}
 		say("Encoder trial %s: %s after %v; wrote %d bytes. It said: %s", name, result, time.Since(began).Round(100*time.Millisecond), size,
-			strings.Join(lines[max(len(lines)-6, 0):], " / "))
+			strings.Join(lines[max(len(lines)-keep, 0):], " / "))
 	}
 	src := []string{"-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=640x368:rate=30", "-frames:v", "30"}
 	with := func(more ...string) []string { return append(append([]string{}, src...), more...) }
 	a, b, c, d := filepath.Join(dir, "a.h264"), filepath.Join(dir, "b.h264"), filepath.Join(dir, "c.mp4"), filepath.Join(dir, "d.h264")
+	i := filepath.Join(dir, "i.h264")
+	// What the encoder itself says it takes and can be set to, and the
+	// encoder worked directly, with no ffmpeg or gstreamer in between:
+	// these first, as they say most.
+	try("E (what the encoder takes)", 5*time.Second, "", "v4l2-ctl", "-d", "/dev/video11", "--list-formats-out", "--list-formats")
+	try("E2 (what the encoder can be set to)", 5*time.Second, "", "sh", "-c", "v4l2-ctl -d /dev/video11 --list-ctrls 2>&1 | tr '\\n' ';' | cut -c1-1500")
+	try("I (the encoder worked directly)", 8*time.Second, i, "v4l2-ctl", "-d", "/dev/video11",
+		"--set-fmt-video-out=width=640,height=368,pixelformat=YU12", "--set-fmt-video=width=640,height=368,pixelformat=H264",
+		"--stream-out-mmap=4", "--stream-mmap=4", "--stream-count=30", "--stream-to="+i)
+	try("I2 (the encoder worked directly, handed pictures as the screen holds them)", 8*time.Second, i+"2", "v4l2-ctl", "-d", "/dev/video11",
+		"--set-fmt-video-out=width=640,height=368,pixelformat=XR24", "--set-fmt-video=width=640,height=368,pixelformat=H264",
+		"--stream-out-mmap=4", "--stream-mmap=4", "--stream-count=30", "--stream-to="+i+"2")
+	try("D (gstreamer)", 8*time.Second, d, "gst-launch-1.0", "-q", "videotestsrc", "num-buffers=30", "!", "video/x-raw,width=640,height=368,framerate=30/1", "!",
+		"v4l2h264enc", "!", "video/x-h264,level=(string)4", "!", "filesink", "location="+d)
+	try("F (gstreamer's encoder)", 5*time.Second, "", "sh", "-c", "gst-inspect-1.0 v4l2h264enc 2>&1 | head -5 | tr '\\n' ';'")
 	try("A (ffmpeg, yuv420p, raw H.264)", 8*time.Second, a, "ffmpeg", with("-loglevel", "verbose", "-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "2M", "-f", "h264", "-y", a)...)
 	try("B (ffmpeg, nv12)", 8*time.Second, b, "ffmpeg", with("-c:v", "h264_v4l2m2m", "-pix_fmt", "nv12", "-b:v", "2M", "-f", "h264", "-y", b)...)
 	try("C (ffmpeg, into an mp4)", 8*time.Second, c, "ffmpeg", with("-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "2M", "-y", c)...)
-	try("D (gstreamer)", 8*time.Second, d, "gst-launch-1.0", "-q", "videotestsrc", "num-buffers=30", "!", "video/x-raw,width=640,height=368,framerate=30/1", "!",
-		"v4l2h264enc", "!", "video/x-h264,level=(string)4", "!", "filesink", "location="+d)
-	try("E (what the encoder takes)", 5*time.Second, "", "v4l2-ctl", "-d", "/dev/video11", "--list-formats-out", "--list-formats")
-	try("F (gstreamer's encoder)", 5*time.Second, "", "sh", "-c", "gst-inspect-1.0 v4l2h264enc 2>&1 | head -5")
 	// The processor's encoder, at the two sizes a game is sent at: how
 	// long 120 pictures take says how many a second it can manage.
 	try("G (the processor, 960x540, 120 pictures)", 30*time.Second, "", "ffmpeg", "-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=60", "-frames:v", "120",
@@ -631,6 +653,7 @@ func batoceraProbe() {
 		cmd.Env = env
 		var errs bytes.Buffer
 		cmd.Stderr = &errs
+		cmd.WaitDelay = 2 * time.Second
 		pipe, _ := cmd.StdoutPipe()
 		if err := cmd.Start(); err != nil {
 			say("Sound with %s: could not be started: %v", c[0], err)
