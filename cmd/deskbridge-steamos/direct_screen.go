@@ -46,10 +46,13 @@ func (s *screen) runDirect() {
 //     costs nothing, whether the picture on show is the one it last
 //     read. So each picture drawn is read once, as soon as it is shown,
 //     and a still screen costs nothing.
-//   - It reads only the parts that changed: one row in eight is looked
-//     at, and the rest of a band is read only if that row differs. Once
-//     the screen has been still for a moment the whole picture is read
-//     once, in case something small slipped between the rows looked at.
+//   - A new picture is read whole. (Reading only bands whose looked-at
+//     row had changed was tried, and is wrong for anything that moves: a
+//     figure crossing a band without touching the row looked at was left
+//     behind there, which showed as the picture breaking up along
+//     horizontal lines.) Only the look taken now and then at a picture
+//     the display has not turned from is done by looking at one row in
+//     eight.
 //   - A picture is not read more often than the client wants pictures.
 //   - A picture must be read before the program drawing has come back
 //     round to its memory and begun the next one there, or what is read
@@ -173,7 +176,7 @@ func (s *screen) watchDisplay(card layer, in input, half func() (game, allowed b
 		if ferr == nil && fb != lastFB {
 			newAt = now
 		}
-		full := last == nil
+		full := last == nil || ferr != nil || fb != lastFB // a new picture is read whole
 		switch {
 		case last == nil:
 		case ferr == nil && fb != 0 && fb == lastFB:
@@ -214,21 +217,28 @@ func (s *screen) watchDisplay(card layer, in input, half func() (game, allowed b
 		if gotFB != lastFB {
 			newAt = now
 		}
-		// Overtaken? If the display has turned to another picture since
-		// the read began, the memory read may already have been drawn
-		// over. So too if the screen refreshed twice or more meanwhile
-		// while something is being drawn: a program turns between as few
-		// as two pieces of memory, and two turns bring the first back on
-		// show, drawn over, looking as if nothing had happened. Such a
-		// read is thrown away and the new picture read at the next
-		// refresh; but not for ever, or a screen that always outruns the
-		// reading would show nothing.
+		// Overtaken? The picture read stays as it is for as long as it
+		// is on the screen, which is until the refresh after the program
+		// has handed the display its next one. (Being handed the next one
+		// is not enough: that happens early in every frame, and the
+		// picture on the screen is not touched until it leaves it.) So a
+		// read is suspect if the screen refreshed while it went on and
+		// the display had by then been handed another picture; and, since
+		// a program turns between as few as two pieces of memory, so that
+		// two turns bring the first back looking untouched, if it
+		// refreshed twice or more while something was being drawn. Where
+		// the screen will not say when it refreshes, having been handed
+		// another picture has to do. A suspect read is thrown away and
+		// the new picture read at the next refresh; but not for ever, or
+		// a screen that always outruns the reading would show nothing.
 		overtaken := false
-		if after, err := card.Showing(); err == nil && after != gotFB {
-			overtaken = true
-		}
-		if countAfter, err := card.Refreshes(); moving && err == nil && countErr == nil && countAfter-countBefore >= 2 {
-			overtaken = true
+		after, aerr := card.Showing()
+		handed := aerr == nil && after != gotFB
+		if countAfter, err := card.Refreshes(); err == nil && countErr == nil {
+			passed := countAfter - countBefore
+			overtaken = (handed && passed >= 1) || (moving && passed >= 2)
+		} else {
+			overtaken = handed
 		}
 		if overtaken && last != nil {
 			for len(torn) > 0 && now.Sub(torn[0]) > 1500*time.Millisecond {

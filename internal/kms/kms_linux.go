@@ -132,6 +132,23 @@ const (
 	dmaBufKind = 0x444d4142      // what the kernel calls the kind of file a picture's memory is ("DMAB")
 )
 
+// drawn waits until whatever is drawing into a picture's memory has
+// finished, or a fiftieth of a second at most. A program hands its
+// picture to the display as soon as it has asked the graphics hardware to
+// draw it, which may be before the drawing is done; the display itself
+// waits for it, and so must anyone else who reads the memory, or they
+// read a picture half drawn. The kernel says when through the memory's
+// file: it becomes "readable" once nothing is still writing to it.
+func drawn(fd int) {
+	fds := struct {
+		fd      int32
+		events  int16
+		revents int16
+	}{int32(fd), 1 /* POLLIN */, 0}
+	wait := syscall.Timespec{Nsec: int64(20 * time.Millisecond)}
+	syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&fds)), 1, uintptr(unsafe.Pointer(&wait)), 0, 0, 0)
+}
+
 // memoryNumber is the kernel's number for the piece of memory behind a
 // file handed over for a picture, and whether there is one to be had:
 // kernels that number each piece say so by the kind of file it is.
@@ -382,6 +399,7 @@ func (c *Card) grab(plane uint32, dst []byte, how Read) (pix []byte, w, h int, f
 		return fail(fmt.Errorf("the picture's memory could not be reached: %w", err))
 	}
 	defer syscall.Close(int(ph.fd)) // (a view of the memory outlives the file it was made from)
+	drawn(int(ph.fd))
 	now := time.Now()
 	var mem []byte
 	number, numbered := memoryNumber(int(ph.fd))

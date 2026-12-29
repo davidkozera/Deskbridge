@@ -540,11 +540,14 @@ BATOCERA
     as soon as it is shown, and a still screen such as a menu is not
     read at all. (If the display will not say when it refreshes, it
     looks by the clock instead, and the log says so.)
-  - It reads only what changed. One row in every eight is looked at,
-    and the rows around it are read only if that row differs from the
-    last picture. Something small that slips between the rows looked at
-    is caught a moment later: once the screen has been still for a
-    twentieth of a second the whole of it is read once.
+  - A new picture is read whole, once the graphics hardware has
+    finished drawing it (1.14.0-alpha.32: a program hands its picture
+    to the display before the drawing is done, and reading it at once
+    could catch it half drawn). Versions alpha.28 to alpha.31 read only
+    the bands of a picture in which one row in eight had changed; that
+    is wrong for anything that moves, since a figure crossing a band
+    without touching the row looked at was left behind there, and it
+    showed as the picture breaking up along horizontal lines in games.
   - While a game runs it reads at half size: every second pixel of
     every second row, 960 by 540 from a 1080p screen. A game is drawn
     small and blown up to fill the screen, so little is lost, and it
@@ -559,7 +562,8 @@ BATOCERA
     is overtaken is part one picture and part the next, which shows as
     tearing: a line across the picture with the two halves out of step.
     From 1.14.0-alpha.30 the server checks after every read whether it
-    was overtaken, and throws such a read away. If reading at full size
+    was overtaken (from alpha.32, by whether the screen refreshed
+    while the read went on), and throws such a read away. If reading at full size
     keeps being overtaken (a full-size read takes about a frame and a
     half on a Pi 4), it goes to half size until the screen is still
     again, whether or not it took what is running for a game; the
@@ -590,12 +594,16 @@ BATOCERA
   Sound is whatever Batocera is playing, recorded from its sound
   system with whichever of its recorders is there; the log says which.
 
-  Video. A Pi 4 has an H.264 encoder of its own, and the server uses it
-  for moving pictures if Batocera's ffmpeg can drive it, else the
-  processor, else it sends changed areas only. The hardware encoder is
-  asked a few different ways as the server starts, each given six
-  seconds to answer (one that seizes up is dropped, not waited for);
-  log.txt and "probe" say which way worked, or what each said. Playing through the
+  Video. Moving pictures are sent as H.264 video, encoded by the Pi's
+  processor (two of its four cores at most), or as changed areas only
+  if Batocera's ffmpeg cannot do that. A Pi 4 also has an H.264
+  encoder of its own, which would spare the processor, but on Batocera
+  44 it cannot be used: its device does not answer at all (opening it
+  never returns, for ffmpeg, gstreamer or the kernel's own tool alike),
+  so from 1.14.0-alpha.32 the server no longer tries it. "probe" says
+  what the Pi's firmware and start-up settings are, which is where the
+  cause is likely to be, and how fast the processor encodes at half
+  and at full size. Playing through the
   remote picture costs the Pi some of the power the game wants: lighter
   systems (8 and 16 bit consoles, arcade) leave room for it, heavier
   ones may slow down.

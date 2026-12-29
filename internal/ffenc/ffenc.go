@@ -81,32 +81,17 @@ func Kinds() []Kind {
 		{HEVC, hardware, true, vaapi("hevc_vaapi")},
 		{H264, hardware, true, vaapi("h264_vaapi", "-async_depth", "1")},
 		{H264, hardware, true, vaapi("h264_vaapi")},
-		// A Raspberry Pi up to the 4 has an H.264 encoder of its own,
-		// reached through Linux's video devices. (On anything else this
-		// fails its trial and is passed over.)
-		// It is particular about what it is asked, so it is asked a few
-		// ways, plainest first; the first that works is the one used.
-		{H264, v4l2, true, v4l2Args("yuv420p", "-g", "100000")},
-		{H264, v4l2, true, v4l2Args("nv12", "-g", "100000")},
-		{H264, v4l2, true, v4l2Args("yuv420p")},
-		{H264, v4l2, true, v4l2Args("yuv420p", "-num_output_buffers", "4", "-num_capture_buffers", "4", "-g", "100000")},
+		// (A Raspberry Pi up to the 4 has an H.264 encoder of its own,
+		// reached through Linux's video devices, and ffmpeg has a way of
+		// using it, h264_v4l2m2m. It is not tried: on the Pi 4 running
+		// Batocera 44 that this was made for, the encoder's device does
+		// not answer at all, so that even opening it never returns, for
+		// ffmpeg or anything else; and every trial left a program stuck
+		// on it.)
 		{H264, "the processor (x264)", false, func(bitrate int) []string {
 			return append([]string{"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
 				"-x264-params", "keyint=100000:scenecut=0", "-threads", strconv.Itoa(SoftwareThreads)}, rate(bitrate)...)
 		}},
-	}
-}
-
-const v4l2 = "the video hardware (V4L2)"
-
-// v4l2Args asks for the video hardware's H.264 encoder, with pictures
-// handed to it in the given layout. Only a bit rate is asked for: the
-// hardware decides the rest, and refuses much of what a software encoder
-// takes.
-func v4l2Args(layout string, extra ...string) func(int) []string {
-	return func(bitrate int) []string {
-		args := append([]string{"-c:v", "h264_v4l2m2m", "-pix_fmt", layout}, extra...)
-		return append(args, "-b:v", strconv.Itoa(bitrate))
 	}
 }
 
