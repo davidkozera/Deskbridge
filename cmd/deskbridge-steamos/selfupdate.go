@@ -119,12 +119,9 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 }
 
 // verifyOwn checks an update against the signature for this kind of
-// server: a Steam Deck takes the Steam Deck server, a Raspberry Pi the
-// Raspberry Pi server, and neither the other's.
+// server: a Steam Deck takes the Steam Deck server, a QNAP NAS the QNAP
+// server, a Batocera the Batocera server, and none another's.
 func verifyOwn(version string, program []byte, signature string) error {
-	if isPi() {
-		return update.VerifyPi(version, program, signature)
-	}
 	if isQNAP() {
 		return update.VerifyQNAP(version, program, signature)
 	}

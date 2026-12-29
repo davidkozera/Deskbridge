@@ -460,109 +460,15 @@ STEAM DECK
   Installing again keeps the password already set. If yours is one you
   chose yourself and it is short, replace it with "password".
 
-RASPBERRY PI
-  deskbridge-pi is a Deskbridge server for a Raspberry Pi 5 running
-  RetroPie on Raspberry Pi OS (64-bit): a Pi that starts straight into
-  the game menu (EmulationStation), with no desktop. A Deskbridge client
-  on a Windows PC connects to it like any other server and sees whatever
-  is on the Pi's screen (the game menu, a game, or the text console),
-  hears it, types on it, and plays with an Xbox controller held at the
-  PC. New in 1.14.0-alpha.20, and not yet tried on a real Pi: see
-  "If something is wrong" below.
+RASPBERRY PI (RETROPIE)
+  The server for a Raspberry Pi running RetroPie (deskbridge-pi, from
+  1.14.0-alpha.20) was withdrawn in 1.14.0-alpha.28: releases from then
+  on have none, and a Pi running Batocera has its own (see BATOCERA).
+  One already installed keeps working as it is. The client still knows
+  it for what it is, and on an update says that the new version has no
+  Raspberry Pi server and leaves it alone. To remove it from a Pi:
+    sudo /opt/deskbridge/deskbridge-pi uninstall
 
-  To install, on the Pi (leave the game menu with F4 to reach the
-  command line, or sign in over SSH):
-    1. Download it, replacing VERSION with the version wanted (the one
-       your client says it is):
-         wget https://github.com/davidkozera/Deskbridge/releases/download/vVERSION/deskbridge-pi
-    2. Run:
-         chmod +x deskbridge-pi
-         sudo ./deskbridge-pi install
-       It makes a strong password for the Pi and prints it, with the
-       addresses to connect to. Type the password into the client
-       once; the client can remember it.
-    3. Restart the Pi (sudo reboot), so that the game menu picks up the
-       sound setup.
-  The installer needs the Pi to be online: it installs ffmpeg (to send
-  games as video, and sound compactly) and alsa-utils if they are not
-  there already. It installs Deskbridge into /opt/deskbridge, keeps
-  the password in /etc/deskbridge, and runs it as a service of the
-  whole system that starts whenever the Pi is on. It has to run as the
-  system administrator (root): on a Pi with no desktop, reading the
-  screen and making a keyboard or controller are things only the
-  administrator may do.
-
-  The screen is read directly from the Pi's display hardware, since
-  there is no desktop to ask for it. Nothing is changed in RetroPie.
-  Things that are still on the screen cost almost nothing; a game is
-  sent as video, which the Pi 5 has to encode in software (it has no
-  hardware for it), on two of its four cores. Light systems leave room
-  for that; the most demanding emulators will feel it.
-
-  Keyboard. Your keyboard works as one plugged into the Pi: on the
-  command line straight away, and in games with RetroArch's usual keys
-  (arrows, Z and X, Enter, right Shift). The game menu only listens to
-  devices it has been taught: to teach it the keyboard, press Start on
-  a controller that already works there, choose Configure Input, and
-  then hold a key on your keyboard when it asks.
-
-  Game controller. An Xbox controller connected to the client PC works
-  as a wired Xbox 360 controller plugged into the Pi, while the Pi's
-  tab is in front and the client's window is the one in use. It
-  appears on the Pi when you first touch it and goes when you
-  disconnect, so the Pi's own controllers come first again afterwards.
-  If the game menu does not respond to it the first time, teach it as
-  for the keyboard (Start > Configure Input, then hold a button on the
-  controller at your PC); RetroPie then sets the emulators up for it
-  too. The Xbox button itself is not sent (Windows keeps that one).
-  One client's controller is used at a time.
-
-  Sound. RetroPie plays straight to the HDMI output, with no sound
-  system in between that could be asked for a copy. So the installer
-  adds a tap to the sound setup of the user who runs RetroPie (the one
-  who ran the installer with sudo): the file .asoundrc in that user's
-  home folder is given a few lines, between two marked lines, that
-  redefine "the default output" as "hand a copy to Deskbridge and play
-  through what the default was". The television plays exactly what it
-  did. The installer tries the new setup out by playing a second of
-  silence through it, and if that does not play, or no copy arrives,
-  it puts the file back as it was and says so: the picture and
-  controls work without sound. A copy of the file as it was is kept
-  beside it (.asoundrc.before-deskbridge).
-  - Programs already running keep the old setup: restart the game menu
-    or the Pi after installing.
-  - Choosing a sound output in RetroPie's own audio settings rewrites
-    that file and so removes the tap. Run the installer again
-    afterwards (sudo /opt/deskbridge/deskbridge-pi install).
-  - An emulator set to play to a particular device, not the default
-    one, goes round the tap and is not heard at the client.
-
-  Updating. The client's Update button updates the Pi along with
-  everything else: the Pi has its own signed download in each release,
-  and takes only that.
-
-  Commands, on the Pi:
-    sudo /opt/deskbridge/deskbridge-pi status      what is working
-    sudo /opt/deskbridge/deskbridge-pi probe       what the display says,
-                                                   and a picture of the
-                                                   screen saved as a file
-    sudo /opt/deskbridge/deskbridge-pi password    a new password
-    sudo /opt/deskbridge/deskbridge-pi password show
-    sudo /opt/deskbridge/deskbridge-pi uninstall   remove it, and put the
-                                                   sound setup back
-
-  If something is wrong. This server has been run only on an ordinary
-  PC standing in for a Pi; the parts that touch the Pi's own display,
-  input and sound hardware have never met a Pi. If the client shows no
-  picture, it says why. "status" and "probe" say more, and "probe"
-  also reports how long reading one picture of the screen takes, which
-  decides how many frames a second the Pi can send. Their output is
-  what to send back.
-
-  Not in this version: a desktop on the Pi (only the display itself is
-  read, which shows a desktop too, but without its mouse pointer); the
-  mouse, which nothing on such a Pi uses; and controllers other than
-  Xbox ones at the PC.
 
 BATOCERA
   Deskbridge for Batocera lets a client on a Windows PC see and control
@@ -623,6 +529,33 @@ BATOCERA
   screenshot tool, which works but gives only a few pictures a second;
   the status line in the client says which is in use.
 
+  Reading it quickly (1.14.0-alpha.28). The display's memory is slow
+  to read on a Pi, so the server reads as little of it as it can:
+  - It keeps each picture's memory in view between reads instead of
+    setting that up every time, and copies with all four of the Pi's
+    cores at once.
+  - It reads in step with the display. It waits for each refresh of
+    the screen and reads only if the display has turned to a new
+    picture since the last read, so every picture drawn is read once,
+    as soon as it is shown, and a still screen such as a menu is not
+    read at all. (If the display will not say when it refreshes, it
+    looks by the clock instead, and the log says so.)
+  - It reads only what changed. One row in every eight is looked at,
+    and the rows around it are read only if that row differs from the
+    last picture. Something small that slips between the rows looked at
+    is caught a moment later: once the screen has been still for a
+    twentieth of a second the whole of it is read once.
+  - While a game runs it reads at half size: every second pixel of
+    every second row, 960 by 540 from a 1080p screen. A game is drawn
+    small and blown up to fill the screen, so little is lost, and it
+    is a quarter of the work to read, encode and send. Batocera's menus
+    stay at full size. The status line in the client says when it is
+    at half size. To keep games at full size too, make a file called
+    fullres.txt beside the program (on the share:
+    system\deskbridge\fullres.txt; an empty text file will do); delete
+    it to go back. It takes effect within a second, with no restart.
+  "probe" says what a read costs each of these ways on your Pi.
+
   Controls. The keyboard and the mouse work as ones plugged into the
   Pi. An Xbox controller held at the PC works as an Xbox 360 controller
   plugged into the Pi (the client passes it on while the Pi's tab is in
@@ -636,7 +569,10 @@ BATOCERA
 
   Video. A Pi 4 has an H.264 encoder of its own, and the server uses it
   for moving pictures if Batocera's ffmpeg can drive it, else the
-  processor, else it sends changed areas only. Playing through the
+  processor, else it sends changed areas only. The hardware encoder is
+  asked a few different ways as the server starts, each given six
+  seconds to answer (one that seizes up is dropped, not waited for);
+  log.txt and "probe" say which way worked, or what each said. Playing through the
   remote picture costs the Pi some of the power the game wants: lighter
   systems (8 and 16 bit consoles, arcade) leave room for it, heavier
   ones may slow down.
@@ -1197,7 +1133,7 @@ USING THE CLIENT
     newer: a server older than that sends no count, so its tab has no
     badge, and a client older than that is listed by its address
     instead of its name. A tab too narrow to fit the badge leaves it
-    out. (A Steam Deck or Raspberry Pi lets every connected PC use the
+    out. (A Steam Deck, NAS or Batocera lets every connected PC use the
     mouse and keyboard, so nobody there is marked as in control.)
   - Each PC chooses which of the remote PC's displays it shows, and has
     its own frame rate, quality and sound. Every PC with sound ticked

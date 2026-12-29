@@ -15,5 +15,7 @@ func sizes() map[string][2]uintptr {
 		"picture":         {unsafe.Sizeof(fbCmd2{}), want(ioctlGetFB2)},
 		"prime handle":    {unsafe.Sizeof(primeHandle{}), want(ioctlPrimeHandleToFD)},
 		"gem close":       {unsafe.Sizeof(gemClose{}), want(ioctlGemClose)},
+		"resources":       {unsafe.Sizeof(cardRes{}), want(ioctlGetResources)},
+		"wait refresh":    {unsafe.Sizeof(waitVBlank{}), want(ioctlWaitVBlank)},
 	}
 }

@@ -48,11 +48,7 @@ if pkg-config --exists libpipewire-0.3; then
 		$(pkg-config --cflags --libs libpipewire-0.3) -lm
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/deskbridge-steamos ./cmd/deskbridge-steamos
 	echo "Built dist/deskbridge-steamos"
-	# The same server for a Raspberry Pi 5 running RetroPie (see README:
-	# RASPBERRY PI): built for the Pi's processor, and as its "pi" edition.
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=pi" -o dist/deskbridge-pi ./cmd/deskbridge-steamos
-	echo "Built dist/deskbridge-pi"
-	# And for a Raspberry Pi running Batocera (see README: BATOCERA): its
+	# The same server for a Raspberry Pi running Batocera (see README: BATOCERA): its
 	# "batocera" edition, and a zip laid out like Batocera's network
 	# share, so that unpacking it there puts the program and the script
 	# that starts it in their places.

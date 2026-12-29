@@ -59,9 +59,7 @@ func (h *soundHub) want(s *session, on bool) {
 		case s.audio <- soundChunk{}: // tells it the format first
 		default:
 		}
-		// (On a Raspberry Pi the sound arrives by itself, from the tap
-		// in the Pi's sound setup: see pisound.go.)
-		if h.cmd == nil && !h.failed && !isPi() {
+		if h.cmd == nil && !h.failed {
 			h.start()
 		}
 		return

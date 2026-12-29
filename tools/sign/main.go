@@ -32,7 +32,7 @@ func main() {
 	version := flag.String("version", "", "version the setup program installs")
 	steamos := flag.Bool("steamos", false, "the file is the Steam Deck server, not the Windows setup program")
 	relay := flag.Bool("relay", false, "the file is the relay, not the Windows setup program")
-	pi := flag.Bool("pi", false, "the file is the Raspberry Pi server, not the Windows setup program")
+	pi := flag.Bool("pi", false, "the file is the Raspberry Pi (RetroPie) server, which is no longer built")
 	qnap := flag.Bool("qnap", false, "the file is the QNAP server, not the Windows setup program")
 	batocera := flag.Bool("batocera", false, "the file is the Batocera server, not the Windows setup program")
 	flag.Parse()
