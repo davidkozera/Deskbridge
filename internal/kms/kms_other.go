@@ -24,8 +24,9 @@ func (c *Card) Planes() ([]Plane, error) { return nil, ErrNoRights }
 func (c *Card) Grab(uint32, []byte) ([]byte, int, int, uint32, error) {
 	return nil, 0, 0, 0, ErrNoRights
 }
-func (c *Card) Showing(uint32) (uint32, error) { return 0, ErrNoRights }
-func (c *Card) WaitRefresh(uint32) error       { return ErrNoRights }
+func (c *Card) Showing(uint32) (uint32, error)   { return 0, ErrNoRights }
+func (c *Card) WaitRefresh(uint32) error         { return ErrNoRights }
+func (c *Card) Refreshes(uint32) (uint32, error) { return 0, ErrNoRights }
 
 type Read struct {
 	Half  bool

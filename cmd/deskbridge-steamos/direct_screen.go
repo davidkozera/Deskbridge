@@ -33,8 +33,10 @@ func (s *screen) runDirect() {
 
 // runDirectWith is runDirect with the keyboard and mouse made by the
 // caller, who is told the size of the screen; and, if half is given, with
-// the picture read at half size whenever half says so (asked about once a
-// second). It reports whether a picture was ever had.
+// the picture read at half size when half says a game is running, or when
+// reading at full size cannot keep up with what is being drawn, so long
+// as half says that is allowed (it is asked about once a second). It
+// reports whether a picture was ever had.
 //
 // What it costs to read a display's memory decides how this goes about
 // it (see internal/kms):
@@ -49,7 +51,14 @@ func (s *screen) runDirect() {
 //     the screen has been still for a moment the whole picture is read
 //     once, in case something small slipped between the rows looked at.
 //   - A picture is not read more often than the client wants pictures.
-func (s *screen) runDirectWith(makeInput func(w, h int) (input, error), half func() bool) (shown bool) {
+//   - A picture must be read before the program drawing has come back
+//     round to its memory and begun the next one there, or what is read
+//     is part one picture and part the next ("torn"). So after each read
+//     it asks whether the display has moved on meanwhile: a read that was
+//     overtaken is thrown away, and if reading at full size keeps being
+//     overtaken it goes to half size, which takes half as long, until the
+//     screen is still again.
+func (s *screen) runDirectWith(makeInput func(w, h int) (input, error), half func() (game, allowed bool)) (shown bool) {
 	card, plane, err := kms.Find()
 	if err != nil {
 		s.setInput(nil)
@@ -79,6 +88,7 @@ type layer interface {
 	Showing() (uint32, error)
 	Read(dst []byte, how kms.Read) (pix []byte, w, h int, fb uint32, changed []kms.Span, err error)
 	WaitRefresh() error
+	Refreshes() (uint32, error) // how many times the screen has refreshed: a count
 }
 
 type cardLayer struct {
@@ -86,29 +96,34 @@ type cardLayer struct {
 	plane, crtc uint32
 }
 
-func (l *cardLayer) Showing() (uint32, error) { return l.card.Showing(l.plane) }
-func (l *cardLayer) WaitRefresh() error       { return l.card.WaitRefresh(l.crtc) }
+func (l *cardLayer) Showing() (uint32, error)   { return l.card.Showing(l.plane) }
+func (l *cardLayer) WaitRefresh() error         { return l.card.WaitRefresh(l.crtc) }
+func (l *cardLayer) Refreshes() (uint32, error) { return l.card.Refreshes(l.crtc) }
 func (l *cardLayer) Read(dst []byte, how kms.Read) ([]byte, int, int, uint32, []kms.Span, error) {
 	return l.card.GrabChanged(l.plane, dst, how)
 }
 
 // watchDisplay shows a layer of the display until nobody is watching or
 // it stops answering. It reports whether a picture was ever had.
-func (s *screen) watchDisplay(card layer, in input, half func() bool) (shown bool) {
+func (s *screen) watchDisplay(card layer, in input, half func() (game, allowed bool)) (shown bool) {
 	how := "Screen: read directly from the display."
 	s.say(how, "")
 
 	var (
-		last, spare []byte    // the picture given out last; memory to read the next into
-		lastW       int       // its width
-		lastH       int       // its height
-		lastFB      uint32    // which of the display's pictures it was read from
-		readAt      time.Time // when
-		phase       int       // which row of each band is looked at next
-		verify      bool      // the display has moved on since the last whole read: read it whole once it goes quiet
-		halved      bool      // reading at half size
-		askedAt     time.Time // when half was last asked
-		byRefresh   = true    // waiting for the screen's refreshes works here
+		last, spare []byte      // the picture given out last; memory to read the next into
+		lastW       int         // its width
+		lastH       int         // its height
+		lastFB      uint32      // which of the display's pictures it was read from
+		readAt      time.Time   // when
+		phase       int         // which row of each band is looked at next
+		verify      bool        // the display has moved on since the last whole read: read it whole once it goes quiet
+		halved      bool        // reading at half size
+		askedAt     time.Time   // when half was last asked
+		keepUp      bool        // at half size because full size could not keep up, not because a game was seen
+		torn        []time.Time // when reads were lately overtaken
+		tornRun     int         // how many running have been thrown away
+		newAt       time.Time   // when the display last turned to a new picture
+		byRefresh   = true      // waiting for the screen's refreshes works here
 		refreshBad  int
 		failures    int
 	)
@@ -135,11 +150,18 @@ func (s *screen) watchDisplay(card layer, in input, half func() bool) (shown boo
 		}
 		if half != nil && now.Sub(askedAt) > time.Second {
 			askedAt = now
-			if want := half(); want != halved {
+			game, allowed := half()
+			if keepUp && now.Sub(newAt) > 1500*time.Millisecond {
+				keepUp = false // still again: full size can manage that
+			}
+			if want := allowed && (game || keepUp); want != halved {
 				halved, last = want, nil // (a picture of another size: start afresh)
-				if halved {
+				if halved && game {
 					how = "Screen: read directly from the display, at half size while a game runs."
 					log.Print("screen: a game is running: reading at half size")
+				} else if halved {
+					how = "Screen: read directly from the display, at half size while it is moving fast."
+					log.Print("screen: reading at full size cannot keep up with what is being drawn: reading at half size until it is still")
 				} else {
 					how = "Screen: read directly from the display."
 					log.Print("screen: reading at full size")
@@ -148,6 +170,9 @@ func (s *screen) watchDisplay(card layer, in input, half func() bool) (shown boo
 			}
 		}
 		fb, ferr := card.Showing()
+		if ferr == nil && fb != lastFB {
+			newAt = now
+		}
 		full := last == nil
 		switch {
 		case last == nil:
@@ -169,6 +194,8 @@ func (s *screen) watchDisplay(card layer, in input, half func() bool) (shown boo
 			continue
 		}
 		readAt = now
+		moving := ferr == nil && fb != lastFB // read because the display turned to a new picture
+		countBefore, countErr := card.Refreshes()
 		got, w, h, gotFB, spans, err := card.Read(spare, kms.Read{Half: halved, Prev: last, Phase: phase, Full: full})
 		phase++
 		if err != nil {
@@ -184,6 +211,42 @@ func (s *screen) watchDisplay(card layer, in input, half func() bool) (shown boo
 			continue
 		}
 		failures, shown = 0, true
+		if gotFB != lastFB {
+			newAt = now
+		}
+		// Overtaken? If the display has turned to another picture since
+		// the read began, the memory read may already have been drawn
+		// over. So too if the screen refreshed twice or more meanwhile
+		// while something is being drawn: a program turns between as few
+		// as two pieces of memory, and two turns bring the first back on
+		// show, drawn over, looking as if nothing had happened. Such a
+		// read is thrown away and the new picture read at the next
+		// refresh; but not for ever, or a screen that always outruns the
+		// reading would show nothing.
+		overtaken := false
+		if after, err := card.Showing(); err == nil && after != gotFB {
+			overtaken = true
+		}
+		if countAfter, err := card.Refreshes(); moving && err == nil && countErr == nil && countAfter-countBefore >= 2 {
+			overtaken = true
+		}
+		if overtaken && last != nil {
+			for len(torn) > 0 && now.Sub(torn[0]) > 1500*time.Millisecond {
+				torn = torn[1:]
+			}
+			torn = append(torn, now)
+			newAt = now
+			if half != nil && !halved && !keepUp && len(torn) >= 3 {
+				keepUp, askedAt = true, time.Time{} // (asked again at once, which is where the size changes)
+			}
+			if tornRun < 2 {
+				tornRun++
+				spare = got
+				wait()
+				continue
+			}
+		}
+		tornRun = 0
 		if full {
 			verify = false
 		} else if gotFB != lastFB {

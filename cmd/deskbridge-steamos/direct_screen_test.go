@@ -22,10 +22,13 @@ type fakeLayer struct {
 	bufs     [2][]byte // the two pieces of memory, as a display holds pictures (XR24, rows of w*4+8 bytes)
 	front    int       // which is on show
 	refresh  time.Duration
-	noSignal bool // the screen will not say when it refreshes
-	reads    int  // how many times the picture was read
-	wholes   int  // of those, how many read every row
-	rows     int  // rows found changed, in all
+	noSignal bool          // the screen will not say when it refreshes
+	fullCost time.Duration // how long reading a picture at full size takes
+	halfCost time.Duration // ... and at half size
+	halves   int           // how many reads were at half size
+	reads    int           // how many times the picture was read
+	wholes   int           // of those, how many read every row
+	rows     int           // rows found changed, in all
 }
 
 func newFakeLayer(w, h int) *fakeLayer {
@@ -75,6 +78,15 @@ func (f *fakeLayer) Showing() (uint32, error) {
 	return uint32(100 + f.front), nil
 }
 
+func (f *fakeLayer) Refreshes() (uint32, error) {
+	if f.noSignal {
+		return 0, errors.New("not supported")
+	}
+	return uint32(time.Since(fakeBegan) / f.refresh), nil
+}
+
+var fakeBegan = time.Now()
+
 func (f *fakeLayer) WaitRefresh() error {
 	if f.noSignal {
 		return errors.New("not supported")
@@ -84,8 +96,22 @@ func (f *fakeLayer) WaitRefresh() error {
 }
 
 func (f *fakeLayer) Read(dst []byte, how kms.Read) ([]byte, int, int, uint32, []kms.Span, error) {
+	// Reading takes time, during which the program goes on drawing: what
+	// is read is the memory that was on show when the read began, as it
+	// is when the read ends.
+	f.mu.Lock()
+	began, cost := f.front, f.fullCost
+	if how.Half {
+		cost = f.halfCost
+		f.halves++
+	}
+	f.mu.Unlock()
+	time.Sleep(cost)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	shown := f.front
+	f.front = began
+	defer func() { f.front = shown }()
 	step, w, h := 1, f.w, f.h
 	if how.Half {
 		step, w, h = 2, f.w/2, f.h/2
@@ -140,7 +166,7 @@ func TestWatchDisplay(t *testing.T) {
 		in := &sizedInput{}
 		done := make(chan bool)
 		go func() {
-			done <- s.watchDisplay(f, in, func() bool { halfMu.Lock(); defer halfMu.Unlock(); return half })
+			done <- s.watchDisplay(f, in, func() (bool, bool) { halfMu.Lock(); defer halfMu.Unlock(); return half, true })
 		}()
 		current := func() *frame { s.mu.Lock(); defer s.mu.Unlock(); return s.cur }
 		// settled waits for the client's picture to be the display's.
@@ -321,4 +347,73 @@ func TestWatchDisplay(t *testing.T) {
 		f.mu.Unlock()
 	}
 	_ = proto.Rect{}
+}
+
+// A display that outruns the reading: reading at full size takes longer
+// than the program takes to come back round to the memory being read.
+// Allowed to, the server goes to half size, which keeps up, and back to
+// full size once the screen is still; told to stay at full size, it stays
+// there and still shows pictures.
+func TestWatchDisplayKeepsUp(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		const w, h = 640, 400
+		f := newFakeLayer(w, h)
+		f.fullCost, f.halfCost = 3*f.refresh, f.refresh/4
+		s := &screen{}
+		s.cond = sync.NewCond(&s.mu)
+		s.fps.Store(60)
+		s.join()
+		done := make(chan bool)
+		go func() { done <- s.watchDisplay(f, &sizedInput{}, func() (bool, bool) { return false, allowed }) }()
+		current := func() *frame { s.mu.Lock(); defer s.mu.Unlock(); return s.cur }
+		for until := time.Now().Add(2 * time.Second); current() == nil && time.Now().Before(until); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if current() == nil {
+			t.Fatal("no picture at first")
+		}
+		// Something moving, a new picture every refresh, for two seconds.
+		first := current().gen
+		for i := 0; i < 500; i++ {
+			f.draw(func(pix []byte, pitch int) {
+				for y := 0; y < h; y += 5 {
+					pix[y*pitch+(i*4)%(w*4)] = byte(i + 1)
+				}
+			})
+			time.Sleep(f.refresh)
+		}
+		given := current().gen - first
+		c := current()
+		f.mu.Lock()
+		halves := f.halves
+		f.mu.Unlock()
+		if allowed {
+			if c.w != w/2 || halves == 0 {
+				t.Fatalf("allowed to, it did not go to half size (the picture is %dx%d)", c.w, c.h)
+			}
+			if given < 50 {
+				t.Fatalf("at half size only %d pictures were given out in two seconds of movement", given)
+			}
+		} else {
+			if c.w != w || halves != 0 {
+				t.Fatalf("told to stay at full size, it gave a picture of %dx%d (%d reads at half size)", c.w, c.h, halves)
+			}
+			if given < 10 {
+				t.Fatalf("at full size only %d pictures were given out in two seconds of movement: it has all but stopped", given)
+			}
+		}
+		// Still again: the picture is the display's, at full size.
+		want, _, _ := f.truth(false)
+		ok := false
+		for until := time.Now().Add(5 * time.Second); time.Now().Before(until) && !ok; time.Sleep(10 * time.Millisecond) {
+			c := current()
+			ok = c.w == w && bytes.Equal(c.pix, want)
+		}
+		if !ok {
+			t.Fatalf("allowed %v: once still, the picture (%dx%d) is not the display's at full size", allowed, current().w, current().h)
+		}
+		s.leave()
+		<-done
+		t.Logf("allowed %v: %d pictures given out while it moved, %d reads at half size", allowed, given, halves)
+	}
 }
