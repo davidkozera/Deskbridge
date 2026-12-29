@@ -91,7 +91,9 @@ func (f *fakeLayer) WaitRefresh() error {
 	if f.noSignal {
 		return errors.New("not supported")
 	}
-	time.Sleep(f.refresh)
+	// Until the count next goes up, as a real screen's refresh is.
+	since := time.Since(fakeBegan)
+	time.Sleep(f.refresh - since%f.refresh)
 	return nil
 }
 

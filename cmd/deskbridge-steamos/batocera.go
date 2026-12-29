@@ -468,20 +468,16 @@ func batoceraStatus() {
 	}
 }
 
-// encoderLab tries the video hardware's H.264 encoder several ways, by
-// the tools Batocera has, each for a few seconds, and says what came of
-// each: for finding a way of using it that works (see README: Video). It
-// also times the processor's encoder, which is what is used meanwhile.
+// encoderLab says what bears on the Pi's own H.264 encoder, without
+// touching it: on the Pi this was made for its device does not answer
+// (opening it never returns), which points at the Pi's firmware or how
+// much memory the graphics side has been given, and those can be read.
+// It also times the processor's encoder, which is what is used.
 func encoderLab(say func(format string, a ...any)) {
-	dir, err := os.MkdirTemp("", "deskbridge-lab")
-	if err != nil {
-		return
-	}
-	defer os.RemoveAll(dir)
-	try := func(name string, wait time.Duration, out string, program string, args ...string) {
+	run := func(name string, wait time.Duration, program string, args ...string) {
 		path, err := exec.LookPath(program)
 		if err != nil {
-			say("Encoder trial %s: no %s here.", name, program)
+			say("%s: no %s here.", name, program)
 			return
 		}
 		cmd := exec.Command(path, args...)
@@ -495,15 +491,14 @@ func encoderLab(say func(format string, a ...any)) {
 		cmd.WaitDelay = 2 * time.Second
 		began := time.Now()
 		if err := cmd.Start(); err != nil {
-			say("Encoder trial %s: could not be started: %v", name, err)
+			say("%s: could not be started: %v", name, err)
 			return
 		}
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
-		result := ""
+		result := "finished"
 		select {
 		case err := <-done:
-			result = "finished"
 			if err != nil {
 				result = "failed (" + err.Error() + ")"
 			}
@@ -513,47 +508,21 @@ func encoderLab(say func(format string, a ...any)) {
 			<-done
 			result = "did not finish in " + wait.String() + " and was stopped"
 		}
-		size := int64(-1)
-		if out != "" {
-			if info, err := os.Stat(out); err == nil {
-				size = info.Size()
-			}
-		}
 		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(said.String(), "\r", "\n")), "\n")
-		keep := 6
-		if strings.HasPrefix(name, "E") {
-			keep = 60 // (lists, wanted whole)
-		}
-		say("Encoder trial %s: %s after %v; wrote %d bytes. It said: %s", name, result, time.Since(began).Round(100*time.Millisecond), size,
-			strings.Join(lines[max(len(lines)-keep, 0):], " / "))
+		say("%s: %s after %v. It said: %s", name, result, time.Since(began).Round(100*time.Millisecond), strings.Join(lines[max(len(lines)-12, 0):], " / "))
 	}
-	src := []string{"-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=640x368:rate=30", "-frames:v", "30"}
-	with := func(more ...string) []string { return append(append([]string{}, src...), more...) }
-	a, b, c, d := filepath.Join(dir, "a.h264"), filepath.Join(dir, "b.h264"), filepath.Join(dir, "c.mp4"), filepath.Join(dir, "d.h264")
-	i := filepath.Join(dir, "i.h264")
-	// What the encoder itself says it takes and can be set to, and the
-	// encoder worked directly, with no ffmpeg or gstreamer in between:
-	// these first, as they say most.
-	try("E (what the encoder takes)", 5*time.Second, "", "v4l2-ctl", "-d", "/dev/video11", "--list-formats-out", "--list-formats")
-	try("E2 (what the encoder can be set to)", 5*time.Second, "", "sh", "-c", "v4l2-ctl -d /dev/video11 --list-ctrls 2>&1 | tr '\\n' ';' | cut -c1-1500")
-	try("I (the encoder worked directly)", 8*time.Second, i, "v4l2-ctl", "-d", "/dev/video11",
-		"--set-fmt-video-out=width=640,height=368,pixelformat=YU12", "--set-fmt-video=width=640,height=368,pixelformat=H264",
-		"--stream-out-mmap=4", "--stream-mmap=4", "--stream-count=30", "--stream-to="+i)
-	try("I2 (the encoder worked directly, handed pictures as the screen holds them)", 8*time.Second, i+"2", "v4l2-ctl", "-d", "/dev/video11",
-		"--set-fmt-video-out=width=640,height=368,pixelformat=XR24", "--set-fmt-video=width=640,height=368,pixelformat=H264",
-		"--stream-out-mmap=4", "--stream-mmap=4", "--stream-count=30", "--stream-to="+i+"2")
-	try("D (gstreamer)", 8*time.Second, d, "gst-launch-1.0", "-q", "videotestsrc", "num-buffers=30", "!", "video/x-raw,width=640,height=368,framerate=30/1", "!",
-		"v4l2h264enc", "!", "video/x-h264,level=(string)4", "!", "filesink", "location="+d)
-	try("F (gstreamer's encoder)", 5*time.Second, "", "sh", "-c", "gst-inspect-1.0 v4l2h264enc 2>&1 | head -5 | tr '\\n' ';'")
-	try("A (ffmpeg, yuv420p, raw H.264)", 8*time.Second, a, "ffmpeg", with("-loglevel", "verbose", "-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "2M", "-f", "h264", "-y", a)...)
-	try("B (ffmpeg, nv12)", 8*time.Second, b, "ffmpeg", with("-c:v", "h264_v4l2m2m", "-pix_fmt", "nv12", "-b:v", "2M", "-f", "h264", "-y", b)...)
-	try("C (ffmpeg, into an mp4)", 8*time.Second, c, "ffmpeg", with("-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "2M", "-y", c)...)
+	run("Graphics memory", 4*time.Second, "vcgencmd", "get_mem", "gpu")
+	run("Firmware", 4*time.Second, "vcgencmd", "version")
+	run("Start-up settings", 4*time.Second, "sh", "-c", "grep -v -E '^[[:space:]]*(#|$)' /boot/config.txt 2>/dev/null | tr '\\n' ';' | cut -c1-900")
+	run("Firmware files", 4*time.Second, "sh", "-c", "ls /boot/*.elf /boot/start* /boot/fixup* 2>/dev/null | tr '\\n' ' '")
+	run("What the kernel said of the encoder", 4*time.Second, "sh", "-c", "dmesg 2>/dev/null | grep -i -E 'bcm2835-codec|bcm2835_codec|vchiq|mmal' | tail -12")
+	run("Programs stuck on the encoder", 4*time.Second, "sh", "-c", "ps 2>/dev/null | grep -E 'h264_v4l2m2m|v4l2-ctl|v4l2h264enc' | grep -v grep | wc -l")
 	// The processor's encoder, at the two sizes a game is sent at: how
 	// long 120 pictures take says how many a second it can manage.
-	try("G (the processor, 960x540, 120 pictures)", 30*time.Second, "", "ffmpeg", "-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=60", "-frames:v", "120",
-		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-threads", "2", "-f", "null", "-")
-	try("H (the processor, 1920x1080, 120 pictures)", 40*time.Second, "", "ffmpeg", "-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60", "-frames:v", "120",
-		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-threads", "2", "-f", "null", "-")
+	run("The processor encoding 120 pictures of 960x540", 30*time.Second, "sh", "-c",
+		"ffmpeg -hide_banner -nostdin -f lavfi -i testsrc2=size=960x540:rate=60 -frames:v 120 -c:v libx264 -preset ultrafast -tune zerolatency -threads 2 -f null - 2>&1 | tr '\\r' '\\n' | grep -E '^frame=' | tail -1")
+	run("The processor encoding 120 pictures of 1920x1080", 40*time.Second, "sh", "-c",
+		"ffmpeg -hide_banner -nostdin -f lavfi -i testsrc2=size=1920x1080:rate=60 -frames:v 120 -c:v libx264 -preset ultrafast -tune zerolatency -threads 2 -f null - 2>&1 | tr '\\r' '\\n' | grep -E '^frame=' | tail -1")
 }
 
 // batoceraProbe says everything about this Batocera that bears on
