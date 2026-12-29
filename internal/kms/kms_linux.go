@@ -206,6 +206,23 @@ func (c *Card) WaitRefresh(crtc uint32) error {
 	return ioctl(c.fd, ioctlWaitVBlank, unsafe.Pointer(&v))
 }
 
+// Refreshes says how many times a screen has refreshed, as a count that
+// goes up by one each time: for telling how many refreshes went by
+// between two moments.
+func (c *Card) Refreshes(crtc uint32) (uint32, error) {
+	i, err := c.place(crtc)
+	if err != nil {
+		return 0, err
+	}
+	// (Asked to wait for no refreshes at all, the kernel answers at once
+	// with the count as it stands.)
+	v := waitVBlank{kind: vblankRelative | uint32(i<<vblankCrtcShift)&vblankCrtcMask, sequence: 0}
+	if err := ioctl(c.fd, ioctlWaitVBlank, unsafe.Pointer(&v)); err != nil {
+		return 0, err
+	}
+	return v.sequence, nil
+}
+
 // Showing says which picture a layer is showing now: the number that
 // changes when the program drawing turns to its next picture. It costs
 // almost nothing, where Grab copies the whole picture.

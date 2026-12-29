@@ -47,6 +47,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -123,17 +124,93 @@ func (s *screen) runBatocera() {
 	}
 }
 
-// gameRunning reports whether Batocera is running a game: its launcher
-// (emulatorlauncher) is there for as long as one is.
-func gameRunning() bool {
+// gameMenu finds the game menu itself (EmulationStation), not the script
+// of the same name that starts it: its number, or "".
+func gameMenu() string {
 	for _, pid := range pids() {
-		for i, a := range procArgs(pid) {
-			if i < 4 && strings.Contains(a, "emulatorlauncher") {
-				return true
+		if !strings.HasPrefix(procName(pid), "emulationstatio") {
+			continue
+		}
+		if args := procArgs(pid); len(args) > 0 && !strings.HasSuffix(args[0], "sh") {
+			return pid
+		}
+	}
+	return ""
+}
+
+// parentOf is the number of the program that started the one given.
+func parentOf(pid string) string {
+	raw, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return ""
+	}
+	// "number (name) state parent ...": the name may hold anything, so
+	// what follows its last bracket is what is read.
+	rest := string(raw)
+	if i := strings.LastIndexByte(rest, ')'); i >= 0 {
+		if f := strings.Fields(rest[i+1:]); len(f) >= 2 {
+			return f[1]
+		}
+	}
+	return ""
+}
+
+// startedByMenu lists the programs the game menu has started and that
+// are still running, with what each was started as: a game, with its
+// launcher and its emulator, is among them for as long as it runs.
+func startedByMenu() (pidsOut []string, what []string) {
+	menu := gameMenu()
+	if menu == "" {
+		return nil, nil
+	}
+	for _, pid := range pids() {
+		for p, hops := parentOf(pid), 0; p != "" && p != "0" && p != "1" && hops < 8; p, hops = parentOf(p), hops+1 {
+			if p == menu {
+				pidsOut = append(pidsOut, pid)
+				what = append(what, procName(pid)+" ("+strings.Join(procArgs(pid), " ")+")")
+				break
 			}
 		}
 	}
-	return false
+	return pidsOut, what
+}
+
+var (
+	gameMu    sync.Mutex
+	gameSince = map[string]time.Time{} // programs the game menu started, and since when each has been seen
+)
+
+// gameRunning reports whether Batocera is running a game. A game is
+// started by the game menu, through Batocera's launcher, and both the
+// launcher and the emulator are there for as long as it runs: so a game
+// is running if the launcher is (by any of the names it has gone by), or
+// if anything the game menu started has been running for a few seconds
+// (the menu also runs small helpers, which come and go at once).
+func gameRunning() bool {
+	started, _ := startedByMenu()
+	gameMu.Lock()
+	defer gameMu.Unlock()
+	now := time.Now()
+	seen := map[string]bool{}
+	running := false
+	for _, pid := range started {
+		seen[pid] = true
+		if gameSince[pid].IsZero() {
+			gameSince[pid] = now
+		}
+		running = running || now.Sub(gameSince[pid]) >= 3*time.Second
+		for i, a := range procArgs(pid) {
+			if i < 4 && (strings.Contains(a, "emulatorlauncher") || strings.Contains(a, "batocera-launch") || strings.Contains(a, "configgen")) {
+				running = true
+			}
+		}
+	}
+	for pid := range gameSince {
+		if !seen[pid] {
+			delete(gameSince, pid)
+		}
+	}
+	return running
 }
 
 // fullSizeFile is the file whose being there keeps the picture at full
@@ -145,9 +222,9 @@ func fullSizeFile() string { return filepath.Join(qnapDir(), "fullres.txt") }
 // while a game runs, unless the person has said not to. A game is drawn
 // small and blown up to fill the screen, so half the size loses little
 // of it and is a quarter of the work to read, encode and send.
-func wantHalf() bool {
+func wantHalf() (game, allowed bool) {
 	if _, err := os.Stat(fullSizeFile()); err == nil {
-		return false
+		return false, false
 	}
 	// Nor if a client that is connected has asked for full size: every
 	// client is shown the one picture, so one asking is enough.
@@ -155,11 +232,11 @@ func wantHalf() bool {
 	for s := range sessions {
 		if s.fullGames.Load() {
 			sessMu.Unlock()
-			return false
+			return false, false
 		}
 	}
 	sessMu.Unlock()
-	return gameRunning()
+	return gameRunning(), true
 }
 
 // gameSizeFeature is what a Batocera server adds to the second byte of
@@ -390,6 +467,73 @@ func batoceraStatus() {
 	}
 }
 
+// encoderLab tries the video hardware's H.264 encoder several ways, by
+// the tools Batocera has, each for a few seconds, and says what came of
+// each: for finding a way of using it that works (see README: Video). It
+// also times the processor's encoder, which is what is used meanwhile.
+func encoderLab(say func(format string, a ...any)) {
+	dir, err := os.MkdirTemp("", "deskbridge-lab")
+	if err != nil {
+		return
+	}
+	defer os.RemoveAll(dir)
+	try := func(name string, wait time.Duration, out string, program string, args ...string) {
+		path, err := exec.LookPath(program)
+		if err != nil {
+			say("Encoder trial %s: no %s here.", name, program)
+			return
+		}
+		cmd := exec.Command(path, args...)
+		cmd.Env = sessionEnv()
+		var said bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &said, &said
+		began := time.Now()
+		if err := cmd.Start(); err != nil {
+			say("Encoder trial %s: could not be started: %v", name, err)
+			return
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		result := ""
+		select {
+		case err := <-done:
+			result = "finished"
+			if err != nil {
+				result = "failed (" + err.Error() + ")"
+			}
+		case <-time.After(wait):
+			cmd.Process.Kill()
+			<-done
+			result = "did not finish in " + wait.String() + " and was stopped"
+		}
+		size := int64(-1)
+		if out != "" {
+			if info, err := os.Stat(out); err == nil {
+				size = info.Size()
+			}
+		}
+		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(said.String(), "\r", "\n")), "\n")
+		say("Encoder trial %s: %s after %v; wrote %d bytes. It said: %s", name, result, time.Since(began).Round(100*time.Millisecond), size,
+			strings.Join(lines[max(len(lines)-6, 0):], " / "))
+	}
+	src := []string{"-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=640x368:rate=30", "-frames:v", "30"}
+	with := func(more ...string) []string { return append(append([]string{}, src...), more...) }
+	a, b, c, d := filepath.Join(dir, "a.h264"), filepath.Join(dir, "b.h264"), filepath.Join(dir, "c.mp4"), filepath.Join(dir, "d.h264")
+	try("A (ffmpeg, yuv420p, raw H.264)", 8*time.Second, a, "ffmpeg", with("-loglevel", "verbose", "-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "2M", "-f", "h264", "-y", a)...)
+	try("B (ffmpeg, nv12)", 8*time.Second, b, "ffmpeg", with("-c:v", "h264_v4l2m2m", "-pix_fmt", "nv12", "-b:v", "2M", "-f", "h264", "-y", b)...)
+	try("C (ffmpeg, into an mp4)", 8*time.Second, c, "ffmpeg", with("-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "2M", "-y", c)...)
+	try("D (gstreamer)", 8*time.Second, d, "gst-launch-1.0", "-q", "videotestsrc", "num-buffers=30", "!", "video/x-raw,width=640,height=368,framerate=30/1", "!",
+		"v4l2h264enc", "!", "video/x-h264,level=(string)4", "!", "filesink", "location="+d)
+	try("E (what the encoder takes)", 5*time.Second, "", "v4l2-ctl", "-d", "/dev/video11", "--list-formats-out", "--list-formats")
+	try("F (gstreamer's encoder)", 5*time.Second, "", "sh", "-c", "gst-inspect-1.0 v4l2h264enc 2>&1 | head -5")
+	// The processor's encoder, at the two sizes a game is sent at: how
+	// long 120 pictures take says how many a second it can manage.
+	try("G (the processor, 960x540, 120 pictures)", 30*time.Second, "", "ffmpeg", "-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=60", "-frames:v", "120",
+		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-threads", "2", "-f", "null", "-")
+	try("H (the processor, 1920x1080, 120 pictures)", 40*time.Second, "", "ffmpeg", "-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60", "-frames:v", "120",
+		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-threads", "2", "-f", "null", "-")
+}
+
 // batoceraProbe says everything about this Batocera that bears on
 // showing its screen, into a file as well as to whoever ran it: for
 // finding out why there is no picture or no sound. The file is in the
@@ -419,13 +563,19 @@ func batoceraProbe() {
 		}
 	}
 	say("Session: %s", strings.Join(sessionEnv()[2:], " "))
-	for _, tool := range []string{"grim", "wf-recorder", "parec", "pacat", "pactl", "pw-record", "pw-cat", "ffmpeg", "batocera-services"} {
+	for _, tool := range []string{"grim", "wf-recorder", "parec", "pacat", "pactl", "pw-record", "pw-cat", "ffmpeg", "batocera-services", "gst-launch-1.0", "gst-inspect-1.0", "v4l2-ctl"} {
 		if p, err := exec.LookPath(tool); err == nil {
 			say("Has: %s", p)
 		} else {
 			say("Has not: %s", tool)
 		}
 	}
+	_, startedAs := startedByMenu()
+	for _, w := range startedAs {
+		say("Started by the game menu: %s", w)
+	}
+	gameRunning()
+	time.Sleep(3200 * time.Millisecond) // (anything the menu started counts as a game once it has run three seconds)
 	say("Game running: %v. Half size in games: %v (a file %s turns it off).", gameRunning(), func() bool { _, err := os.Stat(fullSizeFile()); return err != nil }(), fullSizeFile())
 	// The video devices, and what ffmpeg says it can encode with.
 	names, _ := filepath.Glob("/sys/class/video4linux/*/name")
@@ -506,6 +656,7 @@ func batoceraProbe() {
 	} else {
 		say("Video: ffmpeg can encode with: %v %s", kinds, note)
 	}
+	encoderLab(say)
 	say("Wake-ups for other computers go out from: %s", wake.Format(wake.LocalAddresses()))
 	fmt.Println("\nAll of that is also in", file, "(on the network share: system\\deskbridge\\probe.txt). It holds no password.")
 }

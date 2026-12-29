@@ -156,10 +156,17 @@ func Fits(srcLen, w, h, pitch int, format uint32, step int) bool {
 		pitch >= ((w-1)*step+1)*bpp && srcLen >= (h-1)*step*pitch+((w-1)*step+1)*bpp
 }
 
-// row converts one row: w pixels into d, taking every step-th pixel of s.
-func row(d, s []byte, w int, format uint32, step int) {
-	switch format {
-	case FormatXRGB8888, FormatARGB8888:
+// row converts one row: w pixels into d, taking every step-th pixel of s,
+// a row of the display's memory. scratch is room for a whole row of that
+// memory (see rowBytes).
+//
+// The display's memory is read in one piece, into scratch, and the
+// pixels are picked out of that. Reading it a pixel at a time is several
+// times slower than copying a row of it whole, even a row of which only
+// every second pixel is wanted: it is not memory the processor keeps a
+// copy of, and each small read goes all the way out to it.
+func row(d, s []byte, w int, format uint32, step int, scratch []byte) {
+	if format == FormatXRGB8888 || format == FormatARGB8888 {
 		if step == 1 {
 			copy(d[:w*4], s[:w*4])
 			for i := 3; i < w*4; i += 4 {
@@ -167,6 +174,12 @@ func row(d, s []byte, w int, format uint32, step int) {
 			}
 			return
 		}
+	}
+	n := rowBytes(w, format, step)
+	copy(scratch[:n], s[:n])
+	s = scratch[:n]
+	switch format {
+	case FormatXRGB8888, FormatARGB8888:
 		for x, o := 0, 0; x < w; x, o = x+1, o+step*4 {
 			d[x*4], d[x*4+1], d[x*4+2], d[x*4+3] = s[o], s[o+1], s[o+2], 255
 		}
@@ -181,6 +194,16 @@ func row(d, s []byte, w int, format uint32, step int) {
 			d[x*4], d[x*4+1], d[x*4+2], d[x*4+3] = b<<3|b>>2, g<<2|g>>4, r<<3|r>>2, 255
 		}
 	}
+}
+
+// rowBytes is how much of a row of the display's memory is read for w
+// pixels at every step-th.
+func rowBytes(w int, format uint32, step int) int {
+	bpp := 4
+	if format == FormatRGB565 {
+		bpp = 2
+	}
+	return ((w-1)*step + 1) * bpp
 }
 
 // ReadChanged fills dst (w*h pixels) from display memory src, taking
@@ -205,6 +228,7 @@ func ReadChanged(dst, prev, src []byte, w, h, pitch int, format uint32, step, ph
 		wg.Add(1)
 		go func(k int) {
 			defer wg.Done()
+			scratch := make([]byte, rowBytes(w, format, step))
 			for b := bands * k / workers; b < bands*(k+1)/workers; b++ {
 				y0, y1 := b*bandRows, min((b+1)*bandRows, h)
 				look := -1
@@ -212,7 +236,7 @@ func ReadChanged(dst, prev, src []byte, w, h, pitch int, format uint32, step, ph
 					// The row looked at, read straight into its place.
 					look = y0 + phase%(y1-y0)
 					d := dst[look*w*4 : (look+1)*w*4]
-					row(d, src[look*step*pitch:], w, format, step)
+					row(d, src[look*step*pitch:], w, format, step, scratch)
 					if bytes.Equal(d, prev[look*w*4:(look+1)*w*4]) {
 						copy(dst[y0*w*4:look*w*4], prev[y0*w*4:look*w*4])
 						copy(dst[(look+1)*w*4:y1*w*4], prev[(look+1)*w*4:y1*w*4])
@@ -221,7 +245,7 @@ func ReadChanged(dst, prev, src []byte, w, h, pitch int, format uint32, step, ph
 				}
 				for y := y0; y < y1; y++ {
 					if y != look {
-						row(dst[y*w*4:(y+1)*w*4], src[y*step*pitch:], w, format, step)
+						row(dst[y*w*4:(y+1)*w*4], src[y*step*pitch:], w, format, step, scratch)
 					}
 				}
 				changed[b] = prev == nil || !bytes.Equal(dst[y0*w*4:y1*w*4], prev[y0*w*4:y1*w*4])

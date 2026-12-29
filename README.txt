@@ -548,9 +548,24 @@ BATOCERA
   - While a game runs it reads at half size: every second pixel of
     every second row, 960 by 540 from a 1080p screen. A game is drawn
     small and blown up to fill the screen, so little is lost, and it
-    is a quarter of the work to read, encode and send. Batocera's menus
-    stay at full size. The status line in the client says when it is
-    at half size.
+    is half the reading and a quarter of the encoding and sending.
+    Batocera's menus stay at full size. The status line in the client
+    says when it is at half size. A game is known by the game menu
+    having started something that keeps running (1.14.0-alpha.30;
+    before that it looked for Batocera's launcher by a name it no
+    longer has, and never found a game).
+  - A picture has to be read before the program drawing it comes back
+    round to the same memory and starts the next one there; a read that
+    is overtaken is part one picture and part the next, which shows as
+    tearing: a line across the picture with the two halves out of step.
+    From 1.14.0-alpha.30 the server checks after every read whether it
+    was overtaken, and throws such a read away. If reading at full size
+    keeps being overtaken (a full-size read takes about a frame and a
+    half on a Pi 4), it goes to half size until the screen is still
+    again, whether or not it took what is running for a game; the
+    status line then says "at half size while it is moving fast".
+    With games set to full size (below) it cannot do that, and fast
+    movement may tear: that is the cost of full size on a Pi 4.
     To have games at full size, from the client (1.14.0-alpha.29):
     right-click the Pi's tab while connected and tick "Show games at
     full size (slower)". It is kept with that saved connection and
