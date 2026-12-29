@@ -550,10 +550,18 @@ BATOCERA
     small and blown up to fill the screen, so little is lost, and it
     is a quarter of the work to read, encode and send. Batocera's menus
     stay at full size. The status line in the client says when it is
-    at half size. To keep games at full size too, make a file called
-    fullres.txt beside the program (on the share:
-    system\deskbridge\fullres.txt; an empty text file will do); delete
-    it to go back. It takes effect within a second, with no restart.
+    at half size.
+    To have games at full size, from the client (1.14.0-alpha.29):
+    right-click the Pi's tab while connected and tick "Show games at
+    full size (slower)". It is kept with that saved connection and
+    told to the Pi each time you connect; untick it to go back. The
+    item is on the menu only for a connection to a Batocera server.
+    Every connected client sees the one picture, so while any client
+    that has asked for full size is connected, all of them get it.
+    Or for everyone, always, on the Pi: make a file called fullres.txt
+    beside the program (on the share: system\deskbridge\fullres.txt;
+    an empty text file will do); delete it to go back.
+    Either way it takes effect within a second or two, with no restart.
   "probe" says what a read costs each of these ways on your Pi.
 
   Controls. The keyboard and the mouse work as ones plugged into the

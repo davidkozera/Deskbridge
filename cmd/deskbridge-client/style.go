@@ -98,7 +98,7 @@ func styleMenu(name string, tb *tab, x, y int32) {
 	}
 	defer pDestroyMenu.Call(menu) // takes the two inside it along
 	const popup, checked, separator = 0x0010, 0x0008, 0x0800
-	const colourBase, iconBase, closeID, wakeID, relayOnlyID = 100, 200, 1, 2, 3
+	const colourBase, iconBase, closeID, wakeID, relayOnlyID, gameSizeID = 100, 200, 1, 2, 3, 4
 	colour, icon := styleOf(name, tb)
 	for i, c := range tabColours {
 		flags := uintptr(0)
@@ -129,6 +129,17 @@ func styleMenu(name string, tb *tab, x, y int32) {
 		pAppendMenu.Call(menu, separator, 0, 0)
 		pAppendMenu.Call(menu, flags, relayOnlyID, uintptr(unsafe.Pointer(u16ptr(text))))
 	}
+	// A Batocera server shows games at half size, which is quicker; a
+	// connection to one can ask for full size (see gamesize.go). Offered
+	// only on the tab of such a connection while it is connected.
+	if tb != nil && tb.l != nil && tb.l.gameSize.Load() {
+		flags := uintptr(0)
+		if fullGamesFor(tb) {
+			flags = checked
+		}
+		pAppendMenu.Call(menu, separator, 0, 0)
+		pAppendMenu.Call(menu, flags, gameSizeID, uintptr(unsafe.Pointer(u16ptr("Show games at full size (slower)"))))
+	}
 	// "Wake up" is for a saved PC that is not connected.
 	if findComputer(name) >= 0 && (tb == nil || tb.l == nil) {
 		pAppendMenu.Call(menu, separator, 0, 0)
@@ -148,6 +159,11 @@ func styleMenu(name string, tb *tab, x, y int32) {
 		return
 	case c == relayOnlyID:
 		relayOnlyPicked(name, tb)
+		return
+	case c == gameSizeID && tb != nil:
+		if tabByID(tb.id) == tb {
+			gameSizePicked(tb)
+		}
 		return
 	case c == closeID && tb != nil:
 		if tabByID(tb.id) == tb {

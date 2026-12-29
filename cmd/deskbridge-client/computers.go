@@ -46,6 +46,7 @@ type computer struct {
 	hasOpts          bool               // false for one saved before each connection kept its own
 	relayID          string             // what it goes by at the relay, once it has said (see internet.go)
 	relayOnly        bool               // always reached through the relay, never by its own address
+	fullGames        bool               // a Batocera server is asked to show games at full size (see gamesize.go)
 	colour, icon     int                // its tab's colour and icon, 0 for none (see style.go)
 	macs             []net.HardwareAddr // what wakes it, once it has said (see wake.go)
 }
@@ -372,9 +373,13 @@ func computerLines() []string {
 		if c.relayOnly {
 			relayOnly = "1"
 		}
+		fullGames := ""
+		if c.fullGames {
+			fullGames = "1"
+		}
 		lines = append(lines, "connection="+strings.Join([]string{c.name, c.host, c.port, hex.EncodeToString(c.password),
 			c.res.String(), strconv.Itoa(c.display), strings.Join(modes, ","), opts, c.relayID,
-			strconv.Itoa(c.colour), strconv.Itoa(c.icon), wake.Format(c.macs), relayOnly}, "|"))
+			strconv.Itoa(c.colour), strconv.Itoa(c.icon), wake.Format(c.macs), relayOnly, fullGames}, "|"))
 	}
 	return lines
 }
@@ -424,6 +429,9 @@ func parseConnection(v string) {
 	}
 	if len(parts) > 12 {
 		c.relayOnly = parts[12] == "1"
+	}
+	if len(parts) > 13 {
+		c.fullGames = parts[13] == "1"
 	}
 	computers = append(computers, c)
 }

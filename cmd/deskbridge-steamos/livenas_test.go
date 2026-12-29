@@ -40,6 +40,10 @@ func TestLiveNAS(t *testing.T) {
 					if len(m.p) > 1 && m.p[0] == proto.NoticeVersion {
 						version = string(m.p[1:])
 					}
+				case proto.MsgFeatures:
+					if len(m.p) >= 2 && m.p[1]&proto.Feat2GameSize != 0 {
+						t.Fatal("a NAS says the size of games can be asked for")
+					}
 				case proto.MsgAudio:
 					sound += len(m.p)
 				case proto.MsgFrameEnd:

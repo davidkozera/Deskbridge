@@ -55,6 +55,8 @@ type session struct {
 	c      *proto.Conn
 	nc     net.Conn
 	remote string
+	// The client has asked for games at full size (proto.MsgGameSize).
+	fullGames atomic.Bool
 	// What the client has said of itself (proto.MsgIAm), and when it
 	// connected. Guarded by sessMu.
 	instance   [8]byte
@@ -297,7 +299,7 @@ func serve(nc net.Conn, cfg *tls.Config, key []byte) {
 
 	c.Send(proto.MsgNotice, false, notice(proto.NoticeVersion, versionShown))
 	c.Send(proto.MsgFeatures, false, []byte{proto.FeatSleep | proto.FeatRefresh | proto.FeatRecord | proto.FeatResume | proto.FeatLanes | proto.FeatHop | proto.FeatBundle | padFeature(),
-		proto.Feat2Clients})
+		proto.Feat2Clients | gameSizeFeature()})
 	c.Send(proto.MsgSession, false, s.token[:])
 	c.Send(proto.MsgRelayInfo, true, relayInfo())
 	// No addresses: a Steam Deck cannot be woken over the network. Saying
@@ -506,6 +508,11 @@ func (s *session) inputLoop() {
 		case proto.MsgRefresh:
 			s.refresh.Store(true)
 			s.note("the client asked for the whole picture again")
+		case proto.MsgGameSize:
+			if len(p) >= 1 {
+				s.fullGames.Store(p[0] != 0)
+				log.Printf("%s: wants games at full size: %v", s.remote, p[0] != 0)
+			}
 		case proto.MsgIAm:
 			// Which client this is, for telling every client who is
 			// connected (see announceClients).
