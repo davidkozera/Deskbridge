@@ -76,6 +76,7 @@ type Server struct {
 	mu        sync.Mutex
 	listeners map[string]*ws.Conn      // server ID -> its waiting connection
 	pending   map[string]chan *ws.Conn // token -> where the server's session connection is handed over
+	arriving  map[string]chan struct{} // server ID -> closed once a server that is just now connecting is on the books
 	sessions  int
 
 	// UDP, if set, is where this relay's UDP hop is to be found (a name
@@ -231,13 +232,33 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	_, known := s.listeners[id]
 	full := !known && len(s.listeners) >= maxListeners
+	// The server hears that it is connected a moment before it is on the
+	// books here. A caller that comes in that moment (a client that was
+	// only waiting for the server to be back) waits for it, and is not
+	// told the PC is not there.
+	here := make(chan struct{})
+	if !full {
+		if s.arriving == nil {
+			s.arriving = map[string]chan struct{}{}
+		}
+		s.arriving[id] = here
+	}
 	s.mu.Unlock()
 	if full {
 		http.Error(w, "the relay is serving as many PCs as it can", http.StatusServiceUnavailable)
 		return
 	}
+	arrived := func() {
+		s.mu.Lock()
+		if s.arriving[id] == here {
+			delete(s.arriving, id)
+		}
+		s.mu.Unlock()
+		close(here)
+	}
 	c, err := ws.Accept(w, r)
 	if err != nil {
+		arrived()
 		return
 	}
 	defer s.track(c)()
@@ -246,6 +267,7 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request) {
 	old := s.listeners[id]
 	s.listeners[id] = c
 	s.mu.Unlock()
+	arrived()
 	if old != nil {
 		old.Close() // the same PC connecting afresh
 	}
@@ -280,6 +302,15 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	token := NewID()
 	arrival := make(chan *ws.Conn, 1)
 	s.mu.Lock()
+	if coming := s.arriving[id]; s.listeners[id] == nil && coming != nil {
+		// That PC is connecting this instant: give it its moment.
+		s.mu.Unlock()
+		select {
+		case <-coming:
+		case <-time.After(2 * time.Second):
+		}
+		s.mu.Lock()
+	}
 	target := s.listeners[id]
 	full := s.sessions >= maxSessions
 	if target != nil && !full {

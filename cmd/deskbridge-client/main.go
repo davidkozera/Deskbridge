@@ -1994,6 +1994,12 @@ func mainProc(h, message, wParam, lParam uintptr) uintptr {
 			relayInfoArrived(tb)
 		}
 		return 0
+	case wmWakeLater:
+		wakeLaterDue()
+		return 0
+	case wmWakeReport:
+		wakeReported()
+		return 0
 	case wmWakeInfo: // wParam: the connection whose server said how it is woken
 		if tb := tabOfLink(wParam); tb != nil {
 			wakeInfoArrived(tb)

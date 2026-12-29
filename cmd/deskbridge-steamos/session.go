@@ -386,7 +386,7 @@ func (s *session) directFor(p []byte, viaHop bool) {
 }
 
 // serveMaintenance answers a client that only wants to know the version,
-// or to send an update, which this server cannot take.
+// to send an update, or to have another computer woken.
 func serveMaintenance(c *proto.Conn, nc net.Conn, remote string) {
 	c.Send(proto.MsgNotice, true, notice(proto.NoticeVersion, versionShown))
 	up := &updateReceiver{c: c, who: remote}
@@ -396,9 +396,24 @@ func serveMaintenance(c *proto.Conn, nc net.Conn, remote string) {
 		if err != nil {
 			return
 		}
-		if t == proto.MsgPing {
+		switch t {
+		case proto.MsgPing:
 			c.Send(proto.MsgPong, true)
-		} else {
+		case proto.MsgWake:
+			// A client that is not connected to this computer otherwise,
+			// asking it to wake another on its network (the client asks
+			// every saved server it can reach), and to say that it did.
+			if macs := wake.Decode(p); macs != nil {
+				networks, err := wake.Send(macs)
+				if err != nil {
+					networks = 0
+					log.Printf("%s: a wake-up could not be sent: %v", remote, err)
+				} else {
+					log.Printf("%s: sent a wake-up for %s", remote, wake.Format(macs))
+				}
+				c.Send(proto.MsgWakeSent, true, []byte{byte(min(networks, 255))})
+			}
+		default:
 			up.handle(t, p)
 		}
 	}
@@ -596,7 +611,7 @@ func (s *session) inputLoop() {
 				go func() {
 					if _, err := wake.Send(macs); err != nil {
 						log.Printf("%s: a wake-up could not be sent: %v", s.remote, err)
-						s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "The Steam Deck could not send the wake-up: "+err.Error()+"."))
+						s.c.Send(proto.MsgNotice, true, notice(proto.NoticeGeneral, "The "+deviceName()+" could not send the wake-up: "+err.Error()+"."))
 						return
 					}
 					log.Printf("%s: sent a wake-up for %s", s.remote, wake.Format(macs))

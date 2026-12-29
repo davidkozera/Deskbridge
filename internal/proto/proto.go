@@ -45,6 +45,7 @@ const (
 	MsgRecord       = 57 // text: the server's record of how it has been doing lately, as MsgRecordGet asked (see internal/recorder)
 	MsgSession      = 61 // 16 bytes: this connection's token, for the client to come back with if the connection drops (see internal/resume)
 	MsgResumed      = 62 // u8: the answer to MsgResume. 1: the client's picture stands, and only what changed since follows; 0: the whole picture follows
+	MsgWakeSent     = 74 // on a maintenance connection, in answer to MsgWake: one byte, how many networks the wake-up went out on (none: it could not be sent)
 	MsgHop          = 70 // before the answer to MsgDirectHop: the address of the relay's UDP hop (six bytes), if the server can be reached by way of it
 	MsgLanes        = 67 // the first message on a direct connection: the numbers of the lanes the server has taken up (see lanes.go), one byte each
 	MsgAudioAAC     = 63 // sound as AAC: one or more frames, each with its ADTS header (see internal/aac). Stereo at the rate MsgAudioFmt gave

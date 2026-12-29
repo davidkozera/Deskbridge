@@ -175,6 +175,7 @@ type maintenance struct {
 	pi      bool   // ... and of those, a Raspberry Pi
 	nas     bool   // ... or a QNAP NAS
 	result  chan []byte
+	woke    chan byte // its answer to being asked to wake another PC: how many networks the wake-up went out on
 	done    chan struct{}
 }
 
@@ -214,7 +215,7 @@ func openMaintenance(o savedServer, takeOver bool) (*maintenance, int) {
 	case err != nil:
 		return nil, serverUnreachable
 	}
-	m := &maintenance{tc: tc, c: proto.NewConn(tc), result: make(chan []byte, 1), done: make(chan struct{})}
+	m := &maintenance{tc: tc, c: proto.NewConn(tc), result: make(chan []byte, 1), woke: make(chan byte, 1), done: make(chan struct{})}
 	version := make(chan string, 1)
 	go func() {
 		// Everything else an ordinary connection sends (the picture, the
@@ -229,6 +230,11 @@ func openMaintenance(o savedServer, takeOver bool) (*maintenance, int) {
 			case t == proto.MsgNotice && len(p) >= 2 && len(p) < 64 && p[0] == proto.NoticeVersion:
 				select {
 				case version <- string(p[1:]):
+				default:
+				}
+			case t == proto.MsgWakeSent && len(p) >= 1:
+				select {
+				case m.woke <- p[0]:
 				default:
 				}
 			case t == proto.MsgUpdateResult:
