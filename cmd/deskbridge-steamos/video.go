@@ -151,7 +151,7 @@ func (m *motionVideo) ready(kind ffenc.Kind, key encoderKey) bool {
 		m.stamps, m.stampsAt = nil, 0
 		log.Printf("%s: video: %s on %s, %d by %d at %d,%d, %d fps, %.1f Mbit/s", m.s.remote, ffenc.CodecName(kind.Codec), kind, key.w, key.h, key.x, key.y, key.fps, float64(key.bitrate)/1e6)
 		m.s.note("video: encoder started: %s on %s, %dx%d at %d,%d, %d fps, %.1f Mbit/s", ffenc.CodecName(kind.Codec), kind, key.w, key.h, key.x, key.y, key.fps, float64(key.bitrate)/1e6)
-		m.s.c.Send(proto.MsgNotice, false, notice(proto.NoticeVideo, "Motion is being sent as "+ffenc.CodecName(kind.Codec)+" video, encoded by: the Steam Deck's "+kindWords(kind)+"."))
+		m.s.c.Send(proto.MsgNotice, false, notice(proto.NoticeVideo, "Motion is being sent as "+ffenc.CodecName(kind.Codec)+" video, encoded by: the "+deviceName()+"'s "+kindWords(kind)+"."))
 	}
 	return true
 }

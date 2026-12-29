@@ -47,8 +47,8 @@ func home() string {
 }
 
 func installDir() string {
-	if isQNAP() {
-		return qnapDir() // (an app from App Center keeps everything in its own folder)
+	if selfStarting() {
+		return qnapDir() // (an app from App Center, or a Batocera service, keeps everything in its own folder)
 	}
 	if isPi() {
 		return "/opt/deskbridge" // (a service of the whole system there, not of one user: see pi.go)
@@ -57,7 +57,7 @@ func installDir() string {
 }
 func installedExe() string { return filepath.Join(installDir(), programName()) }
 func configDir() string {
-	if isQNAP() {
+	if selfStarting() {
 		return filepath.Join(qnapDir(), "config")
 	}
 	if isPi() {
@@ -404,7 +404,7 @@ func relayInfo() []byte {
 
 func run() {
 	pw := readPassword()
-	if pw == "" && isQNAP() {
+	if pw == "" && selfStarting() {
 		// Started by App Center, with nobody to ask: make a strong one,
 		// which "password show" (see README) tells the person.
 		pw = newPassword()
@@ -442,6 +442,9 @@ func run() {
 	if isQNAP() {
 		qnapStarting()
 	}
+	if isBatocera() {
+		batoceraStarting()
+	}
 	go scr.run()
 	relayMu.Lock()
 	relayServe = func(nc net.Conn) { serve(nc, cfg, key) }
@@ -465,7 +468,23 @@ func main() {
 	if len(os.Args) > 1 {
 		cmd = strings.TrimLeft(os.Args[1], "-")
 	}
-	if isQNAP() {
+	if isBatocera() {
+		switch cmd {
+		case "status":
+			batoceraStatus()
+			return
+		case "probe":
+			batoceraProbe()
+			return
+		case "install":
+			batoceraInstall()
+			return
+		case "uninstall":
+			batoceraUninstall()
+			return
+		}
+	}
+	if selfStarting() {
 		switch cmd {
 		case "start":
 			qnapStart()
@@ -481,6 +500,10 @@ func main() {
 			qnapStop()
 			qnapStart()
 			return
+		}
+	}
+	if isQNAP() {
+		switch cmd {
 		case "status":
 			qnapStatus()
 			return
@@ -547,7 +570,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "Could not save the password:", err)
 			os.Exit(1)
 		}
-		if isQNAP() {
+		if selfStarting() {
 			qnapRestartIfRunning()
 		} else if out, _ := systemctl("is-active", unitName); out == "active" {
 			systemctl("restart", unitName)

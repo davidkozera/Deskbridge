@@ -149,7 +149,9 @@ func saveDiagnostics() {
 				version = *v
 			}
 			kind := "Windows"
-			if l.nas.Load() {
+			if l.bato.Load() {
+				kind = "Batocera"
+			} else if l.nas.Load() {
 				kind = "QNAP"
 			} else if l.pi.Load() {
 				kind = "Raspberry Pi"

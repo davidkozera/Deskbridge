@@ -90,6 +90,7 @@ jobs:
           ./build.sh
           test -f dist/deskbridge-steamos || { echo "::error::The Steam Deck server was not built."; exit 1; }
           test -f "dist/Deskbridge-${{ steps.version.outputs.version }}-QNAP.qpkg" || { echo "::error::The QNAP package was not built."; exit 1; }
+          test -f "dist/Deskbridge-${{ steps.version.outputs.version }}-Batocera.zip" || { echo "::error::The Batocera package was not built."; exit 1; }
 
       - name: Sign
         env:
@@ -100,6 +101,7 @@ jobs:
           go run ./tools/sign -relay -version "${{ steps.version.outputs.version }}" dist/deskbridge-relay
           go run ./tools/sign -pi -version "${{ steps.version.outputs.version }}" dist/deskbridge-pi
           go run ./tools/sign -qnap -version "${{ steps.version.outputs.version }}" dist/deskbridge-qnap
+          go run ./tools/sign -batocera -version "${{ steps.version.outputs.version }}" dist/deskbridge-batocera
 
       # The relay as a container image, for whoever hosts one (see README:
       # INTERNET). Tagged with the version, and with the channel's name
@@ -147,6 +149,9 @@ jobs:
             "dist/deskbridge-qnap" \
             "dist/deskbridge-qnap.sig" \
             "dist/Deskbridge-$V-QNAP.qpkg" \
+            "dist/deskbridge-batocera" \
+            "dist/deskbridge-batocera.sig" \
+            "dist/Deskbridge-$V-Batocera.zip" \
             --target "$GITHUB_SHA" \
             --title "Deskbridge $V" \
             --notes "$NOTES" \
