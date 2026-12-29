@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -188,6 +189,17 @@ func (h *soundHub) start() {
 			return
 		}
 	}
+	if isBatocera() {
+		// On Batocera, whichever of its recorders is there and works
+		// (see batocera.go).
+		var err error
+		if cmd, err = batoceraRecorder(); err != nil {
+			log.Print("sound: none: ", err)
+			h.failed = true
+			return
+		}
+		log.Print("sound: recording with ", filepath.Base(cmd.Path))
+	}
 	out, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -212,7 +224,11 @@ func (h *soundHub) start() {
 		h.mu.Lock()
 		if h.cmd == cmd {
 			h.cmd = nil
-			if !got && isQNAP() {
+			if !got && isBatocera() {
+				// That recorder gave nothing: the next one gets its turn.
+				batoceraRecorderAt.Add(1)
+				h.later()
+			} else if !got && isQNAP() {
 				h.later()
 			} else if !got {
 				log.Print("sound: recording gave nothing; sound is off until the server restarts")

@@ -43,7 +43,7 @@ const (
 
 // padFeature is what is added to the features a client is told of.
 func padFeature() byte {
-	if isPi() {
+	if hasPad() {
 		return proto.FeatPad
 	}
 	return 0

@@ -136,6 +136,60 @@ type uinputInput struct {
 	homed    time.Time // when it was last run into the corner
 	buttons  int       // how many buttons are held
 	wheel    [2]int    // wheel movement not yet amounting to a notch
+	// pointing: the mouse is one that says where it is on a screen of
+	// this size, not how far it moved (see newUinputPointing).
+	pointing bool
+	w, h     int
+}
+
+// pointRange is the range of each axis of a pointer that says where it
+// is: the whole screen, whatever its size.
+const pointRange = 65535
+
+// newUinputPointing makes the keyboard, and a pointer that says where it
+// is, as a drawing tablet or a virtual machine's mouse does. Under a
+// compositor that is the only kind that can be put somewhere exactly: a
+// mouse that says how far it moved has its movement stretched by the
+// compositor's own idea of pointer speed.
+func newUinputPointing(w, h int) (*uinputInput, error) {
+	var keys []int
+	for k := 1; k <= 248; k++ {
+		keys = append(keys, k)
+	}
+	kb, err := newUinput("Deskbridge keyboard", 0xDB01, keys, nil)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return nil, errors.New("this user is not allowed to create input devices (/dev/uinput)")
+		}
+		return nil, errors.New("input devices could not be created (/dev/uinput): " + err.Error())
+	}
+	mouse, err := newUinputWith("Deskbridge pointer", 0x03, 0xDB00, 0xDB03, 1,
+		[]int{btnLeft, btnLeft + 1, btnLeft + 2, btnLeft + 3, btnLeft + 4},
+		[]int{relWheel, relHWheel, relWheelHi, relHWheelHi},
+		func(d *uinputDevice) error {
+			if err := ioctl(d.f, uiSetEvBit, evAbs); err != nil {
+				return err
+			}
+			for _, axis := range []int{absX, absY} {
+				if err := ioctl(d.f, uiSetAbsBit, uintptr(axis)); err != nil {
+					return err
+				}
+				// struct uinput_abs_setup, as for the controller's axes
+				// (gamepad.go): the axis, then its value, least and most.
+				var setup [28]byte
+				binary.LittleEndian.PutUint16(setup[0:], uint16(axis))
+				binary.LittleEndian.PutUint32(setup[12:], pointRange)
+				if err := ioctl(d.f, uiAbsSetup, uintptr(unsafe.Pointer(&setup[0]))); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	if err != nil {
+		kb.close()
+		return nil, errors.New("a pointer device could not be created (/dev/uinput): " + err.Error())
+	}
+	return &uinputInput{keyboard: kb, mouse: mouse, made: time.Now(), pointing: true, w: max(w, 2), h: max(h, 2)}, nil
 }
 
 func newUinputInput() (*uinputInput, error) {
@@ -181,6 +235,12 @@ func (u *uinputInput) move(x, y int) {
 }
 
 func (u *uinputInput) moveLocked(x, y int, exact bool) {
+	if u.pointing {
+		x, y = min(max(x, 0), u.w-1), min(max(y, 0), u.h-1)
+		u.mouse.emit(evAbs, absX, x*pointRange/(u.w-1), evAbs, absY, y*pointRange/(u.h-1))
+		u.x, u.y = x, y
+		return
+	}
 	// Start from the corner the first time, and again before a click if
 	// it has been a while, in case the pointer was moved by something
 	// else (a game, the Deck's own trackpads). Never while a button is

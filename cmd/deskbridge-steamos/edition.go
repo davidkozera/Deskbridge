@@ -14,12 +14,25 @@ import "deskbridge/internal/update"
 //	         system, reading the display directly (see pi.go)
 //	qnap     a QNAP NAS: an app from App Center, showing HD Station's
 //	         screen (see qnap.go)
+//	batocera a Raspberry Pi running Batocera: one of Batocera's user
+//	         services, reading the display directly (see batocera.go)
 //
 // Set when the program is built (-ldflags "-X main.edition=pi").
 var edition = "steamos"
 
 func isPi() bool   { return edition == "pi" }
 func isQNAP() bool { return edition == "qnap" }
+
+func isBatocera() bool { return edition == "batocera" }
+
+// selfStarting reports whether this edition puts itself in the
+// background and keeps to its own folder, there being no service manager
+// to do it (see qnap.go).
+func selfStarting() bool { return isQNAP() || isBatocera() }
+
+// hasPad reports whether this edition can be a game controller for its
+// clients (see gamepad.go).
+func hasPad() bool { return isPi() || isBatocera() }
 
 // programName is the name the program is installed under.
 func programName() string {
@@ -28,6 +41,8 @@ func programName() string {
 		return update.PiAsset
 	case isQNAP():
 		return update.QNAPAsset
+	case isBatocera():
+		return update.BatoceraAsset
 	}
 	return update.SteamOSAsset
 }
@@ -39,6 +54,8 @@ func deviceName() string {
 		return "Raspberry Pi"
 	case isQNAP():
 		return "QNAP NAS"
+	case isBatocera():
+		return "Batocera"
 	}
 	return "Steam Deck"
 }
@@ -49,6 +66,8 @@ func systemName() string {
 		return "Raspberry Pi"
 	case isQNAP():
 		return "QNAP (HD Station)"
+	case isBatocera():
+		return "Batocera"
 	}
 	return "SteamOS"
 }
@@ -61,6 +80,8 @@ func versionMark() string {
 		return update.PiMark
 	case isQNAP():
 		return update.QNAPMark
+	case isBatocera():
+		return update.BatoceraMark
 	}
 	return update.SteamOSMark
 }

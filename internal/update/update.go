@@ -324,6 +324,33 @@ func VerifyQNAP(version string, program []byte, signature string) error {
 	return verifyMessage(trusted, version, qnapMessage(version, program), signature)
 }
 
+// BatoceraAsset is the Batocera server's file name in a release, and
+// BatoceraMark what follows the version number in what such a server says
+// its version is. It is a Linux server for a Raspberry Pi running
+// Batocera (see cmd/deskbridge-steamos's batocera.go); it takes an update
+// of its own, signed in its own name.
+const (
+	BatoceraAsset = "deskbridge-batocera"
+	BatoceraMark  = " (Batocera)"
+)
+
+func batoceraMessage(version string, program []byte) []byte {
+	sum := sha256.Sum256(program)
+	return []byte("Deskbridge update v1 for Batocera\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// SignBatocera produces the signature file's contents for the Batocera
+// server.
+func SignBatocera(seed []byte, version string, program []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(seed), batoceraMessage(version, program)))
+}
+
+// VerifyBatocera checks that program is the genuine Batocera server of
+// that version.
+func VerifyBatocera(version string, program []byte, signature string) error {
+	return verifyMessage(trusted, version, batoceraMessage(version, program), signature)
+}
+
 // RelayAsset is the relay's file name in a release: the program that runs
 // in the relay's container, for a relay to fetch and restart into (see
 // internal/selfupdate).
@@ -381,18 +408,23 @@ func verifyMessage(publicKey, version string, signed []byte, signature string) e
 
 // Release is a published version.
 type Release struct {
-	Version      string
-	installerURL string
-	sigURL       string
-	deckURL      string // the Steam Deck server and its signature, if the version has them
-	deckSigURL   string
-	relayURL     string // the relay and its signature, if the version has them
-	relaySigURL  string
-	piURL        string // the Raspberry Pi server and its signature, if the version has them
-	piSigURL     string
-	qnapURL      string // the QNAP server and its signature, if the version has them
-	qnapSigURL   string
+	Version        string
+	installerURL   string
+	sigURL         string
+	deckURL        string // the Steam Deck server and its signature, if the version has them
+	deckSigURL     string
+	relayURL       string // the relay and its signature, if the version has them
+	relaySigURL    string
+	piURL          string // the Raspberry Pi server and its signature, if the version has them
+	piSigURL       string
+	qnapURL        string // the QNAP server and its signature, if the version has them
+	qnapSigURL     string
+	batoceraURL    string // the Batocera server and its signature, if the version has them
+	batoceraSigURL string
 }
+
+// HasBatocera reports whether the version includes a Batocera server.
+func (r Release) HasBatocera() bool { return r.batoceraURL != "" && r.batoceraSigURL != "" }
 
 // HasQNAP reports whether the version includes a QNAP server.
 func (r Release) HasQNAP() bool { return r.qnapURL != "" && r.qnapSigURL != "" }
@@ -479,6 +511,10 @@ func fromDoc(doc releaseDoc) (Release, error) {
 			r.qnapURL = a.URL
 		case QNAPAsset + ".sig":
 			r.qnapSigURL = a.URL
+		case BatoceraAsset:
+			r.batoceraURL = a.URL
+		case BatoceraAsset + ".sig":
+			r.batoceraSigURL = a.URL
 		case RelayAsset:
 			r.relayURL = a.URL
 		case RelayAsset + ".sig":
@@ -611,6 +647,27 @@ func DownloadRelay(ctx context.Context, r Release) (program []byte, err error) {
 		return nil, err
 	}
 	return program, nil
+}
+
+// DownloadBatocera fetches a release's Batocera server and its signature,
+// and checks the one against the other.
+func DownloadBatocera(ctx context.Context, r Release) (program []byte, signature string, err error) {
+	if !r.HasBatocera() {
+		return nil, "", errors.New("version " + r.Version + " has no Batocera server")
+	}
+	sig, err := get(ctx, r.batoceraSigURL, 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the signature: %w", err)
+	}
+	program, err = get(ctx, r.batoceraURL, MaxInstaller)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the Batocera server: %w", err)
+	}
+	signature = string(bytes.TrimSpace(sig))
+	if err := VerifyBatocera(r.Version, program, signature); err != nil {
+		return nil, "", err
+	}
+	return program, signature, nil
 }
 
 // DownloadQNAP fetches a release's QNAP server and its signature, and

@@ -564,6 +564,102 @@ RASPBERRY PI
   mouse, which nothing on such a Pi uses; and controllers other than
   Xbox ones at the PC.
 
+BATOCERA
+  Deskbridge for Batocera lets a client on a Windows PC see and control
+  a Raspberry Pi running Batocera: the game menu and the games, with
+  the keyboard, the mouse and an Xbox controller held at the PC, and
+  with sound. New in 1.14.0-alpha.27, made for Batocera 44 on a
+  Raspberry Pi 4, and not yet tried on a real one: see "If something is
+  wrong" below.
+
+  To install, from the Windows PC, with nothing to type on the Pi:
+    1. Download Deskbridge-VERSION-Batocera.zip from the release of the
+       version wanted (the one your client says it is):
+         https://github.com/davidkozera/Deskbridge/releases
+    2. Open the zip (double-click it). Inside is one folder, "system".
+    3. Open Batocera's network share: in File Explorer's address bar
+       type \\BATOCERA\share and press Enter. (If that name is not
+       found, use the Pi's address instead: \\192.168.x.x\share. It
+       is under MAIN MENU > NETWORK SETTINGS in Batocera.) If Windows
+       asks who you are: user root, password linux, unless you have set
+       your own in Batocera's security settings.
+    4. Drag the "system" folder from the zip onto the share's window,
+       and answer yes to merging it with the "system" folder that is
+       there. That puts two things in place:
+         share\system\deskbridge\deskbridge-batocera   the server
+         share\system\services\deskbridge              what starts it
+    5. Restart Batocera (press Start on the controller, then QUIT >
+       RESTART SYSTEM), so that it notices the new service.
+    6. Switch the service on: Start > SYSTEM SETTINGS > SERVICES, and
+       turn DESKBRIDGE on. It starts at once, and with Batocera from
+       then on.
+    7. Get the password it made for itself: on the PC open
+         \\BATOCERA\share\system\deskbridge\config\password.txt
+       (Notepad will do). It is one line, like 7ave-3nxq-btrv.
+    8. In the Deskbridge client, connect to the Pi's address (or
+       BATOCERA) with that password.
+
+  Or from a terminal (SSH to the Pi as root, password linux unless you
+  changed it), in one line, with the version wanted in place of VERSION:
+    wget -O /tmp/dbb https://github.com/davidkozera/Deskbridge/releases/download/vVERSION/deskbridge-batocera && chmod +x /tmp/dbb && /tmp/dbb install
+  which puts both files in place, switches the service on, starts it
+  and shows the password.
+
+  Everything is in /userdata/system/deskbridge (the program, "config"
+  with the password and relay settings, log.txt), the one part of
+  Batocera that an upgrade of Batocera leaves alone; so Deskbridge
+  survives upgrades. It runs as root, as everything on Batocera does.
+
+  A word on that password file. Batocera's share is open to anyone on
+  your network who knows Batocera's own password, and that is "linux"
+  on every Batocera until you change it (SYSTEM SETTINGS > SECURITY).
+  Anyone who can open the share can read Deskbridge's password, and
+  for that matter change anything on the Pi. Turning Batocera's
+  security on closes both.
+
+  The screen is read straight from the display, so the picture is
+  whatever the Pi is showing, at the size Batocera runs at. Should that
+  fail three times running, the server falls back to Batocera's own
+  screenshot tool, which works but gives only a few pictures a second;
+  the status line in the client says which is in use.
+
+  Controls. The keyboard and the mouse work as ones plugged into the
+  Pi. An Xbox controller held at the PC works as an Xbox 360 controller
+  plugged into the Pi (the client passes it on while the Pi's tab is in
+  front). The first time, Batocera may ask to set the new controller
+  up, or do it by itself, as for any controller; the keyboard works the
+  game menu too.
+  The pointer shows only in the few places Batocera has one.
+
+  Sound is whatever Batocera is playing, recorded from its sound
+  system with whichever of its recorders is there; the log says which.
+
+  Video. A Pi 4 has an H.264 encoder of its own, and the server uses it
+  for moving pictures if Batocera's ffmpeg can drive it, else the
+  processor, else it sends changed areas only. Playing through the
+  remote picture costs the Pi some of the power the game wants: lighter
+  systems (8 and 16 bit consoles, arcade) leave room for it, heavier
+  ones may slow down.
+
+  If something is wrong. From SSH run
+    /userdata/system/deskbridge/deskbridge-batocera probe
+  It says what Batocera is running, which tools it has, what the
+  display hands over (saving a picture of it), whether input devices
+  can be made, and tries each sound recorder and the video encoder. All
+  of it also goes into probe.txt beside the program, readable over the
+  share (share\system\deskbridge\probe.txt), with no password in it.
+  That and log.txt in the same folder say what a real Batocera does
+  that was not expected.
+    deskbridge-batocera status          what is running, and the password
+    deskbridge-batocera password        make a new password
+    deskbridge-batocera password choose type one of your own
+    deskbridge-batocera uninstall       stop it and take the service away
+
+  Updating is done from the client like any other server (see
+  UPDATING): the Pi takes its own update, signed in its own name, and
+  restarts into it.
+
+
 QNAP NAS
   Deskbridge for a QNAP NAS shows HD Station (HybridDesk Station): the
   screen the NAS puts out of its HDMI port, with QNAP's own desktop of

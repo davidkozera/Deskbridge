@@ -244,6 +244,12 @@ func detect() (mode int, display, xauthority string) {
 		// straight to the display, and that is where it is read from.
 		return modeDirect, "", ""
 	}
+	if isBatocera() {
+		// Batocera draws through a compositor, but what is on the display
+		// is read as on RetroPie, with another way kept back (see
+		// batocera.go).
+		return modeDirect, "", ""
+	}
 	if isQNAP() {
 		// A NAS shows HD Station's display, if it is running (see qnap.go).
 		if len(findX()) > 0 {
@@ -341,7 +347,11 @@ func (s *screen) run() {
 		case modeDesktopWayland:
 			s.runWayland()
 		case modeDirect:
-			s.runDirect()
+			if isBatocera() {
+				s.runBatocera()
+			} else {
+				s.runDirect()
+			}
 		default:
 			s.setInput(nil)
 			if isQNAP() {

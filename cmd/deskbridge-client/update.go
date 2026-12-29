@@ -168,19 +168,19 @@ func updatePlan() (target string, client bool, live []liveServer, rest []savedSe
 	}
 	// A Steam Deck is only counted if that version is known to have a
 	// Steam Deck server (Mainline versions do not, so far).
-	deckToo, piToo, nasToo := false, false, false
+	deckToo, piToo, nasToo, batoToo := false, false, false, false
 	if r := latestRelease.Load(); r != nil && r.rel.Version == target {
-		deckToo, piToo, nasToo = r.rel.HasSteamOS(), r.rel.HasPi(), r.rel.HasQNAP() // (and the same for a Raspberry Pi and a QNAP NAS)
+		deckToo, piToo, nasToo, batoToo = r.rel.HasSteamOS(), r.rel.HasPi(), r.rel.HasQNAP(), r.rel.HasBatocera() // (and the same for the other kinds of Linux server)
 	}
 	for _, tb := range tabs {
 		if l := tb.l; l != nil {
-			takes := !l.steamos.Load() || (l.pi.Load() && piToo) || (l.nas.Load() && nasToo) || (!l.pi.Load() && !l.nas.Load() && deckToo)
+			takes := !l.steamos.Load() || (l.pi.Load() && piToo) || (l.nas.Load() && nasToo) || (l.bato.Load() && batoToo) || (!l.pi.Load() && !l.nas.Load() && !l.bato.Load() && deckToo)
 			if v := l.version.Load(); v != nil && update.Allowed(*v, target) && takes {
 				live = append(live, liveServer{l, tb.target.name})
 			}
 		}
 	}
-	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo, piToo, nasToo)
+	return target, update.Allowed(proto.Version, target), live, behind(target, deckToo, piToo, nasToo, batoToo)
 }
 
 // packages is what a version is made of: the setup program, for Windows
@@ -196,10 +196,15 @@ type packages struct {
 	pi            []byte // the same, for a Raspberry Pi
 	nasSignature  string
 	nas           []byte // the same, for a QNAP NAS
+	batoSignature string
+	bato          []byte // the same, for a Raspberry Pi running Batocera
 }
 
 // linuxKind names a kind of Linux server.
-func linuxKind(pi, nas bool) string {
+func linuxKind(pi, nas, bato bool) string {
+	if bato {
+		return "Batocera"
+	}
 	if nas {
 		return "QNAP"
 	}
@@ -210,7 +215,10 @@ func linuxKind(pi, nas bool) string {
 }
 
 // suited picks the update for a kind of server.
-func (p *packages) suited(steamos, pi, nas bool) (signature string, program []byte, ok bool) {
+func (p *packages) suited(steamos, pi, nas, bato bool) (signature string, program []byte, ok bool) {
+	if bato {
+		return p.batoSignature, p.bato, p.bato != nil
+	}
 	if nas {
 		return p.nasSignature, p.nas, p.nas != nil
 	}
@@ -451,16 +459,24 @@ func startUpdate() {
 		pk := &packages{version: target, signature: signature, installer: installer}
 		// A Steam Deck takes its own update, fetched only if one of the
 		// servers is a Steam Deck.
-		decks, pis, nases := false, false, false
+		decks, pis, nases, batos := false, false, false, false
 		for _, s := range live {
-			decks = decks || (s.l.steamos.Load() && !s.l.pi.Load() && !s.l.nas.Load())
+			decks = decks || (s.l.steamos.Load() && !s.l.pi.Load() && !s.l.nas.Load() && !s.l.bato.Load())
 			pis = pis || s.l.pi.Load()
 			nases = nases || s.l.nas.Load()
+			batos = batos || s.l.bato.Load()
 		}
 		for _, o := range rest {
-			decks = decks || (o.steamos && !o.pi && !o.nas)
+			decks = decks || (o.steamos && !o.pi && !o.nas && !o.bato)
 			pis = pis || o.pi
 			nases = nases || o.nas
+			batos = batos || o.bato
+		}
+		if batos && rel.HasBatocera() {
+			if pk.bato, pk.batoSignature, err = update.DownloadBatocera(ctx, rel); err != nil {
+				pk.bato = nil // said for each Batocera server below
+				updateProgress("The Batocera update could not be downloaded: " + err.Error() + ". Carrying on with the rest...")
+			}
 		}
 		if nases && rel.HasQNAP() {
 			if pk.nas, pk.nasSignature, err = update.DownloadQNAP(ctx, rel); err != nil {
@@ -558,9 +574,9 @@ func startUpdate() {
 // its verdict, which it returns as the end of a sentence about that PC.
 func pushUpdate(l *link, pk *packages) string {
 	version := pk.version
-	signature, installer, ok := pk.suited(l.steamos.Load(), l.pi.Load(), l.nas.Load())
+	signature, installer, ok := pk.suited(l.steamos.Load(), l.pi.Load(), l.nas.Load(), l.bato.Load())
 	if !ok {
-		return "was not updated: version " + version + " has no " + linuxKind(l.pi.Load(), l.nas.Load()) + " server."
+		return "was not updated: version " + version + " has no " + linuxKind(l.pi.Load(), l.nas.Load(), l.bato.Load()) + " server."
 	}
 	select { // forget any stale answer
 	case <-l.updateResult:

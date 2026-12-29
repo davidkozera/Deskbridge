@@ -597,7 +597,7 @@ func (s *session) inputLoop() {
 			}
 		case proto.MsgPad:
 			// A game controller held at the client (see gamepad.go).
-			if isPi() && len(p) >= padStateSize {
+			if hasPad() && len(p) >= padStateSize {
 				pads.set(s, p)
 			}
 		case proto.MsgDirect:

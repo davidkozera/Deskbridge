@@ -52,6 +52,22 @@ if pkg-config --exists libpipewire-0.3; then
 	# RASPBERRY PI): built for the Pi's processor, and as its "pi" edition.
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=pi" -o dist/deskbridge-pi ./cmd/deskbridge-steamos
 	echo "Built dist/deskbridge-pi"
+	# And for a Raspberry Pi running Batocera (see README: BATOCERA): its
+	# "batocera" edition, and a zip laid out like Batocera's network
+	# share, so that unpacking it there puts the program and the script
+	# that starts it in their places.
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=batocera" -o dist/deskbridge-batocera ./cmd/deskbridge-steamos
+	echo "Built dist/deskbridge-batocera"
+	WORK=$(mktemp -d)
+	mkdir -p "$WORK/system/deskbridge" "$WORK/system/services"
+	cp dist/deskbridge-batocera "$WORK/system/deskbridge/"
+	cp cmd/deskbridge-steamos/batocera-service.sh "$WORK/system/services/deskbridge"
+	chmod 755 "$WORK/system/deskbridge/deskbridge-batocera" "$WORK/system/services/deskbridge"
+	rm -f "dist/Deskbridge-$VERSION-Batocera.zip"
+	(cd "$WORK" && zip -q -r out.zip system)
+	mv "$WORK/out.zip" "dist/Deskbridge-$VERSION-Batocera.zip"
+	rm -rf "$WORK"
+	echo "Built dist/Deskbridge-$VERSION-Batocera.zip"
 	# And for a QNAP NAS showing HD Station (see README: QNAP NAS): its
 	# "qnap" edition, and the package App Center installs it from. The
 	# package is put together with QNAP's own kit, QDK (github.com/

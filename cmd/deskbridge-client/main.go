@@ -265,6 +265,7 @@ type link struct {
 	steamos     atomic.Bool            // the server is a Linux one (a Steam Deck or a Raspberry Pi), which takes an update of its own
 	pi          atomic.Bool            // ... and of those, a Raspberry Pi
 	nas         atomic.Bool            // ... or a QNAP NAS
+	bato        atomic.Bool            // ... or a Raspberry Pi running Batocera
 	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs      atomic.Int32           // and its round trip, 0 until measured
 	pong        atomic.Bool            // the server answers pings, so silence means the link is dead
@@ -901,7 +902,9 @@ func refreshVersionLine() {
 		server = "version not reported" // servers older than 1.1.0 do not say
 		if v := l.version.Load(); v != nil {
 			server = *v
-			if l.nas.Load() {
+			if l.bato.Load() {
+				server += " (Batocera)"
+			} else if l.nas.Load() {
 				server += " (QNAP)"
 			} else if l.pi.Load() {
 				server += " (Raspberry Pi)"
@@ -1808,9 +1811,14 @@ func receiver(l *link) {
 				if !deck && !pi {
 					v, nas = strings.CutSuffix(v, update.QNAPMark) // and so does a QNAP NAS
 				}
-				l.steamos.Store(deck || pi || nas)
+				bato := false
+				if !deck && !pi && !nas {
+					v, bato = strings.CutSuffix(v, update.BatoceraMark) // and a Raspberry Pi running Batocera
+				}
+				l.steamos.Store(deck || pi || nas || bato)
 				l.pi.Store(pi)
 				l.nas.Store(nas)
+				l.bato.Store(bato)
 				l.version.Store(&v)
 				pPostMessage.Call(hMain, wmUpdateInfo, 0, 0)
 			case proto.NoticeReplaced:

@@ -81,6 +81,12 @@ func Kinds() []Kind {
 		{HEVC, hardware, true, vaapi("hevc_vaapi")},
 		{H264, hardware, true, vaapi("h264_vaapi", "-async_depth", "1")},
 		{H264, hardware, true, vaapi("h264_vaapi")},
+		// A Raspberry Pi up to the 4 has an H.264 encoder of its own,
+		// reached through Linux's video devices. (On anything else this
+		// fails its trial and is passed over.)
+		{H264, "the video hardware (V4L2)", true, func(bitrate int) []string {
+			return append([]string{"-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-bf", "0", "-g", "100000"}, rate(bitrate)...)
+		}},
 		{H264, "the processor (x264)", false, func(bitrate int) []string {
 			return append([]string{"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
 				"-x264-params", "keyint=100000:scenecut=0", "-threads", strconv.Itoa(SoftwareThreads)}, rate(bitrate)...)

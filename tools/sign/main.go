@@ -34,6 +34,7 @@ func main() {
 	relay := flag.Bool("relay", false, "the file is the relay, not the Windows setup program")
 	pi := flag.Bool("pi", false, "the file is the Raspberry Pi server, not the Windows setup program")
 	qnap := flag.Bool("qnap", false, "the file is the QNAP server, not the Windows setup program")
+	batocera := flag.Bool("batocera", false, "the file is the Batocera server, not the Windows setup program")
 	flag.Parse()
 
 	if *genkey {
@@ -71,6 +72,9 @@ func main() {
 	}
 	if *pi {
 		sig, check = update.SignPi(seed, *version, installer), update.VerifyPi
+	}
+	if *batocera {
+		sig, check = update.SignBatocera(seed, *version, installer), update.VerifyBatocera
 	}
 	if *qnap {
 		sig, check = update.SignQNAP(seed, *version, installer), update.VerifyQNAP

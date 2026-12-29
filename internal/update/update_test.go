@@ -323,3 +323,22 @@ func TestQNAPSignature(t *testing.T) {
 		t.Fatal("another server's signature passed for a QNAP")
 	}
 }
+
+// A Batocera server's update passes only for a Batocera server.
+func TestBatoceraSignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := trusted
+	trusted = base64.StdEncoding.EncodeToString(pub)
+	defer func() { trusted = old }()
+	program := []byte("\x7fELF the Batocera server")
+	sig := SignBatocera(priv.Seed(), "1.14.0", program)
+	if err := VerifyBatocera("1.14.0", program, sig); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyBatocera("1.14.1", program, sig) == nil || VerifySteamOS("1.14.0", program, sig) == nil || VerifyPi("1.14.0", program, sig) == nil || VerifyQNAP("1.14.0", program, sig) == nil || Verify("1.14.0", program, sig) == nil {
+		t.Fatal("a Batocera signature passed for something else")
+	}
+	if VerifyBatocera("1.14.0", program, SignPi(priv.Seed(), "1.14.0", program)) == nil || VerifyBatocera("1.14.0", program, SignQNAP(priv.Seed(), "1.14.0", program)) == nil {
+		t.Fatal("another server's signature passed for a Batocera")
+	}
+}

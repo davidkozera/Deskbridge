@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -53,16 +54,23 @@ func piStarting() {
 // runDirect reads the screen straight from the display until nobody is
 // watching or the display stops answering.
 func (s *screen) runDirect() {
+	s.runDirectWith(func(int, int) (input, error) { return newUinputInput() })
+}
+
+// runDirectWith is runDirect with the keyboard and mouse made by the
+// caller, who is told the size of the screen. It reports whether a
+// picture was ever had.
+func (s *screen) runDirectWith(makeInput func(w, h int) (input, error)) (shown bool) {
 	const how = "Screen: read directly from the display."
 	card, plane, err := kms.Find()
 	if err != nil {
 		s.setInput(nil)
 		s.say(how, "The screen cannot be read: "+err.Error()+".")
 		time.Sleep(2 * time.Second)
-		return
+		return false
 	}
 	defer card.Close()
-	in, err := newUinputInput()
+	in, err := makeInput(plane.Width, plane.Height)
 	if err != nil {
 		s.sayInput("The keyboard and mouse cannot be worked: " + err.Error() + ". The screen can still be watched.")
 		s.setInput(nil)
@@ -87,12 +95,12 @@ func (s *screen) runDirect() {
 			if failures++; failures >= 10 {
 				s.say(how, "The screen cannot be read: "+err.Error()+".")
 				time.Sleep(time.Second)
-				return
+				return shown
 			}
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		failures, pix = 0, got
+		failures, pix, shown = 0, got, true
 		if last == nil || len(last) != len(pix) || !bytes.Equal(pix, last) {
 			last, pix = pix, nil // a picture given out is never written to again
 			s.publish(last, w, h)
@@ -112,6 +120,7 @@ func (s *screen) runDirect() {
 			time.Sleep(d)
 		}
 	}
+	return true // (nobody is watching any more: nothing went wrong)
 }
 
 // piProbe prints what the display hardware says and saves a picture of
@@ -121,54 +130,63 @@ func piProbe() {
 	if os.Geteuid() != 0 {
 		fmt.Println("(Not running as root: the display will not hand its picture over. Run it with sudo.)")
 	}
+	kmsProbe(os.Stdout, ".")
+}
+
+// kmsProbe says, to out, what the display hardware says, and saves a
+// picture of each screen it could read in the folder given. It reports
+// whether any was saved.
+func kmsProbe(out io.Writer, folder string) (saved bool) {
 	cards := kms.Cards()
 	if len(cards) == 0 {
-		fmt.Println("No display devices (/dev/dri is empty).")
-		return
+		fmt.Fprintln(out, "No display devices (/dev/dri is empty).")
+		return false
 	}
 	for _, path := range cards {
 		c, err := kms.Open(path)
 		if err != nil {
-			fmt.Printf("%s: %v\n", path, err)
+			fmt.Fprintf(out, "%s: %v\n", path, err)
 			continue
 		}
 		planes, err := c.Planes()
 		if err != nil {
-			fmt.Printf("%s: its layers could not be listed: %v\n", path, err)
+			fmt.Fprintf(out, "%s: its layers could not be listed: %v\n", path, err)
 			c.Close()
 			continue
 		}
-		fmt.Printf("%s: %d layers showing something\n", path, len(planes))
+		fmt.Fprintf(out, "%s: %d layers showing something\n", path, len(planes))
 		for _, p := range planes {
-			fmt.Printf("  layer %d on screen %d: picture %d, %dx%d, pixels %q, rows of %d bytes, starting at %d, arrangement %#x, memory handed over: %v\n",
+			fmt.Fprintf(out, "  layer %d on screen %d: picture %d, %dx%d, pixels %q, rows of %d bytes, starting at %d, arrangement %#x, memory handed over: %v\n",
 				p.ID, p.CRTC, p.FB, p.Width, p.Height, kms.FormatName(p.Format), p.Pitch, p.Offset, p.Modifier, p.HasHandle)
 		}
 		if len(planes) > 0 {
 			began := time.Now()
 			pix, w, h, _, err := c.Grab(planes[0].ID, nil)
 			if err != nil {
-				fmt.Println("  reading layer", planes[0].ID, "failed:", err)
+				fmt.Fprintln(out, "  reading layer", planes[0].ID, "failed:", err)
 			} else {
 				took := time.Since(began)
 				img := image.NewNRGBA(image.Rect(0, 0, w, h))
 				for i := 0; i < w*h; i++ {
 					img.Pix[i*4], img.Pix[i*4+1], img.Pix[i*4+2], img.Pix[i*4+3] = pix[i*4+2], pix[i*4+1], pix[i*4], 255
 				}
-				name := "deskbridge-screen-" + filepath.Base(path) + ".png"
+				name := filepath.Join(folder, "deskbridge-screen-"+filepath.Base(path)+".png")
 				f, err := os.Create(name)
 				if err == nil {
 					err = png.Encode(f, img)
 					f.Close()
 				}
 				if err != nil {
-					fmt.Println("  the picture was read (", took.Round(time.Millisecond), ") but could not be saved:", err)
+					fmt.Fprintln(out, "  the picture was read (", took.Round(time.Millisecond), ") but could not be saved:", err)
 				} else {
-					fmt.Printf("  the %dx%d picture was read in %v and saved as %s: it should be what the screen shows.\n", w, h, took.Round(time.Millisecond), name)
+					saved = true
+					fmt.Fprintf(out, "  the %dx%d picture was read in %v and saved as %s: it should be what the screen shows.\n", w, h, took.Round(time.Millisecond), name)
 				}
 			}
 		}
 		c.Close()
 	}
+	return saved
 }
 
 // ---------- installing ----------
