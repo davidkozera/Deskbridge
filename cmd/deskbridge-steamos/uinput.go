@@ -221,6 +221,14 @@ func (u *uinputInput) settle() {
 	}
 }
 
+// setSize says how big the picture the client sees is, for a pointer that
+// says where it is: positions arrive as places in that picture.
+func (u *uinputInput) setSize(w, h int) {
+	u.mu.Lock()
+	u.w, u.h = max(w, 2), max(h, 2)
+	u.mu.Unlock()
+}
+
 func (u *uinputInput) home() {
 	u.mouse.emit(evRel, relX, -20000, evRel, relY, -20000)
 	u.x, u.y = 0, 0

@@ -50,9 +50,6 @@ func installDir() string {
 	if selfStarting() {
 		return qnapDir() // (an app from App Center, or a Batocera service, keeps everything in its own folder)
 	}
-	if isPi() {
-		return "/opt/deskbridge" // (a service of the whole system there, not of one user: see pi.go)
-	}
 	return filepath.Join(home(), ".local", "share", "deskbridge")
 }
 func installedExe() string { return filepath.Join(installDir(), programName()) }
@@ -60,18 +57,12 @@ func configDir() string {
 	if selfStarting() {
 		return filepath.Join(qnapDir(), "config")
 	}
-	if isPi() {
-		return "/etc/deskbridge"
-	}
 	return filepath.Join(home(), ".config", "deskbridge")
 }
 func passwordPath() string { return filepath.Join(configDir(), "password.txt") }
 func relayPath() string    { return filepath.Join(configDir(), "relay.txt") }
 func logPath() string      { return filepath.Join(installDir(), "log.txt") }
 func unitPath() string {
-	if isPi() {
-		return "/etc/systemd/system/" + unitName
-	}
 	return filepath.Join(home(), ".config", "systemd", "user", unitName)
 }
 
@@ -132,9 +123,7 @@ func savePassword(pw string) error {
 }
 
 func systemctl(args ...string) (string, error) {
-	if !isPi() {
-		args = append([]string{"--user"}, args...)
-	}
+	args = append([]string{"--user"}, args...)
 	out, err := exec.Command("systemctl", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
@@ -436,9 +425,6 @@ func run() {
 		log.Fatalf("Could not listen on port %s: %v. Is Deskbridge already running?", proto.DefaultPort, err)
 	}
 	log.Printf("Deskbridge %s for %s, listening on port %s (%s)", proto.Version, systemName(), proto.DefaultPort, strings.Join(addresses(), ", "))
-	if isPi() {
-		piStarting()
-	}
 	if isQNAP() {
 		qnapStarting()
 	}
@@ -519,27 +505,15 @@ func main() {
 	case "run":
 		run()
 	case "install":
-		if isPi() {
-			piInstall()
-		} else {
-			install()
-		}
+		install()
 	case "uninstall":
-		if isPi() {
-			piUninstall()
-		} else {
-			uninstall()
-		}
+		uninstall()
 	case "status":
-		if isPi() {
-			piStatus()
-		} else {
-			status()
-		}
+		status()
 	case "probe":
-		piProbe() // what the display hardware says, and a picture of the screen: for when there is no picture
-	case "soundtap":
-		soundTap() // run by the sound system, not by a person (see pisound.go)
+		// What the display hardware says, and a picture of the screen.
+		fmt.Println("Deskbridge", proto.Version, "for", systemName()+": what the display says.")
+		kmsProbe(os.Stdout, ".")
 	case "password":
 		// A new strong one by default; "choose" to type your own, "show"
 		// to see the one in use.

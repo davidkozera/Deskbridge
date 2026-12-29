@@ -10,8 +10,6 @@ import "deskbridge/internal/update"
 //
 //	steamos  a Steam Deck: a signed-in user's own service, reading the
 //	         screen through Game mode or the desktop
-//	pi       a Raspberry Pi running RetroPie: a service of the whole
-//	         system, reading the display directly (see pi.go)
 //	qnap     a QNAP NAS: an app from App Center, showing HD Station's
 //	         screen (see qnap.go)
 //	batocera a Raspberry Pi running Batocera: one of Batocera's user
@@ -20,7 +18,6 @@ import "deskbridge/internal/update"
 // Set when the program is built (-ldflags "-X main.edition=pi").
 var edition = "steamos"
 
-func isPi() bool   { return edition == "pi" }
 func isQNAP() bool { return edition == "qnap" }
 
 func isBatocera() bool { return edition == "batocera" }
@@ -32,13 +29,11 @@ func selfStarting() bool { return isQNAP() || isBatocera() }
 
 // hasPad reports whether this edition can be a game controller for its
 // clients (see gamepad.go).
-func hasPad() bool { return isPi() || isBatocera() }
+func hasPad() bool { return isBatocera() }
 
 // programName is the name the program is installed under.
 func programName() string {
 	switch {
-	case isPi():
-		return update.PiAsset
 	case isQNAP():
 		return update.QNAPAsset
 	case isBatocera():
@@ -50,8 +45,6 @@ func programName() string {
 // deviceName is what the computer is called in what is said to people.
 func deviceName() string {
 	switch {
-	case isPi():
-		return "Raspberry Pi"
 	case isQNAP():
 		return "QNAP NAS"
 	case isBatocera():
@@ -62,8 +55,6 @@ func deviceName() string {
 
 func systemName() string {
 	switch {
-	case isPi():
-		return "Raspberry Pi"
 	case isQNAP():
 		return "QNAP (HD Station)"
 	case isBatocera():
@@ -76,8 +67,6 @@ func systemName() string {
 // server's version is, so that a client knows which update it takes.
 func versionMark() string {
 	switch {
-	case isPi():
-		return update.PiMark
 	case isQNAP():
 		return update.QNAPMark
 	case isBatocera():

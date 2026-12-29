@@ -18,8 +18,8 @@ package main
 //     the QNAP edition does (see qnap.go). Everything on Batocera runs as
 //     root, and so does this.
 //
-//   - reads the screen straight from the display (as on RetroPie: see
-//     pi.go), which shows whatever is on it whichever program drew it.
+//   - reads the screen straight from the display (direct_screen.go),
+//     which shows whatever is on it whichever program drew it.
 //     Should that not work, it falls back to asking the compositor for a
 //     picture with Batocera's own screenshot tool (grim), which is slow
 //     but sure.
@@ -116,11 +116,40 @@ func (s *screen) runBatocera() {
 			return
 		}
 	}
-	if s.runDirectWith(func(w, h int) (input, error) { return newUinputPointing(w, h) }) {
+	if s.runDirectWith(func(w, h int) (input, error) { return newUinputPointing(w, h) }, wantHalf) {
 		directFailed.Store(0)
 	} else if directFailed.Add(1) == 3 {
 		log.Print("screen: reading the display directly keeps failing; trying Batocera's screenshot tool instead")
 	}
+}
+
+// gameRunning reports whether Batocera is running a game: its launcher
+// (emulatorlauncher) is there for as long as one is.
+func gameRunning() bool {
+	for _, pid := range pids() {
+		for i, a := range procArgs(pid) {
+			if i < 4 && strings.Contains(a, "emulatorlauncher") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// fullSizeFile is the file whose being there keeps the picture at full
+// size in games too: fullres.txt beside the program (on the network
+// share: system\deskbridge\fullres.txt). What is in it does not matter.
+func fullSizeFile() string { return filepath.Join(qnapDir(), "fullres.txt") }
+
+// wantHalf reports whether the screen should be read at half size now:
+// while a game runs, unless the person has said not to. A game is drawn
+// small and blown up to fill the screen, so half the size loses little
+// of it and is a quarter of the work to read, encode and send.
+func wantHalf() bool {
+	if _, err := os.Stat(fullSizeFile()); err == nil {
+		return false
+	}
+	return gameRunning()
 }
 
 // grimOnce takes one picture with grim: the pixels as blue, green, red
@@ -346,9 +375,14 @@ func batoceraStatus() {
 // finding out why there is no picture or no sound. The file is in the
 // program's folder, where it can be read over the network share.
 func batoceraProbe() {
+	// Into the file line by line as it goes, so that what was found is
+	// kept even if something further on never finishes.
 	file := filepath.Join(qnapDir(), "probe.txt")
-	var buf bytes.Buffer
-	out := io.MultiWriter(os.Stdout, &buf)
+	var out io.Writer = os.Stdout
+	if f, err := os.Create(file); err == nil {
+		defer f.Close()
+		out = io.MultiWriter(os.Stdout, f)
+	}
 	say := func(format string, a ...any) { fmt.Fprintf(out, format+"\n", a...) }
 	say("Deskbridge %s for %s: what this Batocera says.", proto.Version, systemName())
 	say("Batocera: %s", batoceraVersion())
@@ -370,6 +404,21 @@ func batoceraProbe() {
 			say("Has: %s", p)
 		} else {
 			say("Has not: %s", tool)
+		}
+	}
+	say("Game running: %v. Half size in games: %v (a file %s turns it off).", gameRunning(), func() bool { _, err := os.Stat(fullSizeFile()); return err != nil }(), fullSizeFile())
+	// The video devices, and what ffmpeg says it can encode with.
+	names, _ := filepath.Glob("/sys/class/video4linux/*/name")
+	for _, n := range names {
+		if raw, err := os.ReadFile(n); err == nil {
+			say("Video device: /dev/%s: %s", filepath.Base(filepath.Dir(n)), strings.TrimSpace(string(raw)))
+		}
+	}
+	if o, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output(); err == nil {
+		for _, line := range strings.Split(string(o), "\n") {
+			if l := strings.ToLower(line); strings.Contains(l, "264") || strings.Contains(l, "hevc") || strings.Contains(l, "v4l2") {
+				say("ffmpeg encoder: %s", strings.TrimSpace(line))
+			}
 		}
 	}
 	// The display, read directly.
@@ -431,13 +480,12 @@ func batoceraProbe() {
 		cmd.Process.Kill()
 		cmd.Wait()
 	}
+	say("Video: trying each way of encoding (up to a minute)...")
 	if kinds, note := ffenc.Working(); !ffenc.Available() {
 		say("Video: no ffmpeg. Moving pictures will be sent as changed areas only.")
 	} else {
 		say("Video: ffmpeg can encode with: %v %s", kinds, note)
 	}
 	say("Wake-ups for other computers go out from: %s", wake.Format(wake.LocalAddresses()))
-	if err := os.WriteFile(file, buf.Bytes(), 0644); err == nil {
-		fmt.Println("\nAll of that is also in", file, "(on the network share: system\\deskbridge\\probe.txt). It holds no password.")
-	}
+	fmt.Println("\nAll of that is also in", file, "(on the network share: system\\deskbridge\\probe.txt). It holds no password.")
 }

@@ -271,11 +271,13 @@ func VerifySteamOS(version string, program []byte, signature string) error {
 	return verifyMessage(trusted, version, steamOSMessage(version, program), signature)
 }
 
-// PiAsset is the Raspberry Pi server's file name in a release, and PiMark
-// what follows the version number in what such a server says its version
-// is. It is a Linux server like the Steam Deck's, built for the Pi's
-// processor and for a Pi with no desktop (see cmd/deskbridge-steamos's
-// pi.go); it takes an update of its own, signed in its own name.
+// PiAsset was the file name in a release of the server for a Raspberry Pi
+// running RetroPie, and PiMark is what follows the version number in what
+// such a server says its version is. That server was withdrawn in
+// 1.14.0-alpha.28 and releases no longer have one; these are kept so that
+// a client still knows one that is installed for what it is, and tells
+// its person that there is no update for it, rather than taking it for
+// some other kind of server.
 const (
 	PiAsset = "deskbridge-pi"
 	PiMark  = " (Raspberry Pi)"

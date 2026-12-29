@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -22,6 +23,11 @@ const (
 	ioctlGetFB2           = 0xc06864ce // DRM_IOCTL_MODE_GETFB2
 	ioctlPrimeHandleToFD  = 0xc00c642d // DRM_IOCTL_PRIME_HANDLE_TO_FD
 	ioctlGemClose         = 0x40086409 // DRM_IOCTL_GEM_CLOSE
+	ioctlGetResources     = 0xc04064a0 // DRM_IOCTL_MODE_GETRESOURCES
+	ioctlWaitVBlank       = 0xc018643a // DRM_IOCTL_WAIT_VBLANK
+	vblankRelative        = 1          // _DRM_VBLANK_RELATIVE: so many refreshes from now
+	vblankCrtcShift       = 1          // _DRM_VBLANK_HIGH_CRTC_SHIFT: where the screen's place in the list goes
+	vblankCrtcMask        = 0x3e       // _DRM_VBLANK_HIGH_CRTC_MASK
 	clientCapUniversal    = 2          // DRM_CLIENT_CAP_UNIVERSAL_PLANES: list every plane, not only overlays
 	modifierLinear        = 0
 	modifierInvalid       = 0x00ffffffffffffff
@@ -48,6 +54,22 @@ type fbCmd2 struct {
 	handles, pitches, offsets               [4]uint32
 	_                                       uint32
 	modifier                                [4]uint64
+}
+
+// cardRes is struct drm_mode_card_res: the lists of what a display device
+// has, of which only the screens ("CRTCs") are asked for here.
+type cardRes struct {
+	fbPtr, crtcPtr, connectorPtr, encoderPtr             uint64
+	countFBs, countCRTCs, countConnectors, countEncoders uint32
+	minWidth, maxWidth, minHeight, maxHeight             uint32
+}
+
+// waitVBlank is union drm_wait_vblank: asked with a type and a count of
+// refreshes; answered with when the refresh was.
+type waitVBlank struct {
+	kind, sequence uint32
+	signal         uint64 // (in the answer: the time's seconds)
+	_              uint64 // (in the answer: its microseconds)
 }
 
 type primeHandle struct {
@@ -86,6 +108,113 @@ type Plane struct {
 type Card struct {
 	Path string
 	fd   int
+	// The pictures' memory, kept in view between reads. A program that
+	// draws turns between a few pieces of memory, over and over; each
+	// stays mapped here while it keeps coming round, so that reading a
+	// picture is only the copying. They are told apart by the kernel's
+	// own number for each piece of memory, not by the picture's number
+	// on the display, which is handed on to a new picture when an old
+	// one goes.
+	views map[uint64]*view
+	// Where each screen comes in the device's list of screens, which is
+	// how waiting for a refresh names it.
+	places map[uint32]int
+}
+
+type view struct {
+	mem  []byte
+	used time.Time
+}
+
+const (
+	viewsKept  = 6               // more than a program turns between
+	viewIdle   = 3 * time.Second // one not shown for this long is let go (it holds its memory in being)
+	dmaBufKind = 0x444d4142      // what the kernel calls the kind of file a picture's memory is ("DMAB")
+)
+
+// memoryNumber is the kernel's number for the piece of memory behind a
+// file handed over for a picture, and whether there is one to be had:
+// kernels that number each piece say so by the kind of file it is.
+func memoryNumber(fd int) (uint64, bool) {
+	var fs syscall.Statfs_t
+	if err := syscall.Fstatfs(fd, &fs); err != nil || uint32(fs.Type) != dmaBufKind {
+		return 0, false
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Ino == 0 {
+		return 0, false
+	}
+	return st.Ino, true
+}
+
+// forget lets go of the views not used lately, and of the oldest if
+// there are too many.
+func (c *Card) forget(now time.Time) {
+	for len(c.views) > 0 {
+		var oldest uint64
+		var at time.Time
+		for k, v := range c.views {
+			if at.IsZero() || v.used.Before(at) {
+				oldest, at = k, v.used
+			}
+		}
+		if len(c.views) <= viewsKept && now.Sub(at) < viewIdle {
+			return
+		}
+		syscall.Munmap(c.views[oldest].mem)
+		delete(c.views, oldest)
+	}
+}
+
+// place finds where a screen comes in the device's list of screens.
+func (c *Card) place(crtc uint32) (int, error) {
+	if i, ok := c.places[crtc]; ok {
+		return i, nil
+	}
+	var res cardRes
+	if err := ioctl(c.fd, ioctlGetResources, unsafe.Pointer(&res)); err != nil {
+		return 0, err
+	}
+	if res.countCRTCs == 0 || res.countCRTCs > 32 {
+		return 0, errors.New("the display lists no screens")
+	}
+	ids := make([]uint32, res.countCRTCs)
+	res = cardRes{crtcPtr: uint64(uintptr(unsafe.Pointer(&ids[0]))), countCRTCs: uint32(len(ids))}
+	if err := ioctl(c.fd, ioctlGetResources, unsafe.Pointer(&res)); err != nil {
+		return 0, err
+	}
+	c.places = map[uint32]int{}
+	for i, id := range ids[:min(len(ids), int(res.countCRTCs))] {
+		c.places[id] = i
+	}
+	if i, ok := c.places[crtc]; ok {
+		return i, nil
+	}
+	return 0, errors.New("that screen is not in the display's list")
+}
+
+// WaitRefresh waits for a screen's next refresh: the moment the display
+// starts showing a picture, and so the moment a newly drawn one first
+// appears. The kernel gives up by itself after a few seconds if the
+// screen is not refreshing (switched off, say), and that is an error.
+func (c *Card) WaitRefresh(crtc uint32) error {
+	i, err := c.place(crtc)
+	if err != nil {
+		return err
+	}
+	v := waitVBlank{kind: vblankRelative | uint32(i<<vblankCrtcShift)&vblankCrtcMask, sequence: 1}
+	return ioctl(c.fd, ioctlWaitVBlank, unsafe.Pointer(&v))
+}
+
+// Showing says which picture a layer is showing now: the number that
+// changes when the program drawing turns to its next picture. It costs
+// almost nothing, where Grab copies the whole picture.
+func (c *Card) Showing(plane uint32) (uint32, error) {
+	gp := getPlane{planeID: plane}
+	if err := ioctl(c.fd, ioctlGetPlane, unsafe.Pointer(&gp)); err != nil {
+		return 0, err
+	}
+	return gp.fbID, nil
 }
 
 // Open opens a display device, such as /dev/dri/card1.
@@ -105,7 +234,13 @@ func Open(path string) (*Card, error) {
 }
 
 // Close closes the device.
-func (c *Card) Close() { syscall.Close(c.fd) }
+func (c *Card) Close() {
+	for k, v := range c.views {
+		syscall.Munmap(v.mem)
+		delete(c.views, k)
+	}
+	syscall.Close(c.fd)
+}
 
 // Planes lists the layers that are showing something, the largest first.
 func (c *Card) Planes() ([]Plane, error) {
@@ -173,26 +308,48 @@ var ErrNoRights = errors.New("the kernel would not hand over the picture: this n
 // with its size and which picture it was (a number that changes when the
 // program drawing turns to its next picture).
 func (c *Card) Grab(plane uint32, dst []byte) (pix []byte, w, h int, fb uint32, err error) {
+	pix, w, h, fb, _, err = c.GrabChanged(plane, dst, Read{Full: true})
+	return
+}
+
+// Read says how a picture is to be read.
+type Read struct {
+	Half  bool   // every second pixel of every second row: a picture half as wide and half as high, for a quarter of the reading
+	Prev  []byte // the picture read before, if what changed since is wanted and unchanged parts need not be read again
+	Phase int    // moves on by one with each read (see ReadChanged)
+	Full  bool   // read every row, whatever Prev says
+}
+
+// GrabChanged is Grab with a say in how: at half size, and reading only
+// what has changed since the picture before. It also returns the runs of
+// rows that differ from that picture (all of them, if there was none).
+func (c *Card) GrabChanged(plane uint32, dst []byte, how Read) (pix []byte, w, h int, fb uint32, changed []Span, err error) {
+	pix, w, h, fb, changed, err = c.grab(plane, dst, how)
+	return
+}
+
+func (c *Card) grab(plane uint32, dst []byte, how Read) (pix []byte, w, h int, fb uint32, changed []Span, err error) {
+	fail := func(e error) ([]byte, int, int, uint32, []Span, error) { return nil, 0, 0, 0, nil, e }
 	gp := getPlane{planeID: plane}
 	if err := ioctl(c.fd, ioctlGetPlane, unsafe.Pointer(&gp)); err != nil {
-		return nil, 0, 0, 0, err
+		return fail(err)
 	}
 	if gp.fbID == 0 {
-		return nil, 0, 0, 0, errors.New("that layer is showing nothing now")
+		return fail(errors.New("that layer is showing nothing now"))
 	}
 	p, handle, err := c.describe(gp.fbID)
 	if err != nil {
-		return nil, 0, 0, 0, err
+		return fail(err)
 	}
 	if handle == 0 {
-		return nil, 0, 0, 0, ErrNoRights
+		return fail(ErrNoRights)
 	}
 	defer c.closeHandle(handle)
 	if !Readable(p.Format) {
-		return nil, 0, 0, 0, fmt.Errorf("the display's pixels are laid out as %q, which this cannot read", FormatName(p.Format))
+		return fail(fmt.Errorf("the display's pixels are laid out as %q, which this cannot read", FormatName(p.Format)))
 	}
 	if p.Modifier != modifierLinear && p.Modifier != modifierInvalid {
-		return nil, 0, 0, 0, fmt.Errorf("the display's memory is arranged in a way this cannot read (modifier %#x)", p.Modifier)
+		return fail(fmt.Errorf("the display's memory is arranged in a way this cannot read (modifier %#x)", p.Modifier))
 	}
 	bpp := 4
 	if p.Format == FormatRGB565 {
@@ -200,28 +357,55 @@ func (c *Card) Grab(plane uint32, dst []byte) (pix []byte, w, h int, fb uint32, 
 	}
 	size := p.Offset + (p.Height-1)*p.Pitch + p.Width*bpp
 	if p.Width <= 0 || p.Height <= 0 || p.Pitch < p.Width*bpp || size <= 0 || size > maxPicture {
-		return nil, 0, 0, 0, fmt.Errorf("the display describes a picture that makes no sense (%dx%d, rows of %d bytes)", p.Width, p.Height, p.Pitch)
+		return fail(fmt.Errorf("the display describes a picture that makes no sense (%dx%d, rows of %d bytes)", p.Width, p.Height, p.Pitch))
 	}
 	// The memory, as something this program can look at.
 	ph := primeHandle{handle: handle, flags: primeCloseOnExec}
 	if err := ioctl(c.fd, ioctlPrimeHandleToFD, unsafe.Pointer(&ph)); err != nil {
-		return nil, 0, 0, 0, fmt.Errorf("the picture's memory could not be reached: %w", err)
+		return fail(fmt.Errorf("the picture's memory could not be reached: %w", err))
 	}
-	defer syscall.Close(int(ph.fd))
-	mem, err := syscall.Mmap(int(ph.fd), 0, size, syscall.PROT_READ, syscall.MAP_SHARED)
-	if err != nil {
-		return nil, 0, 0, 0, fmt.Errorf("the picture's memory could not be looked at: %w", err)
+	defer syscall.Close(int(ph.fd)) // (a view of the memory outlives the file it was made from)
+	now := time.Now()
+	var mem []byte
+	number, numbered := memoryNumber(int(ph.fd))
+	if v := c.views[number]; numbered && v != nil && len(v.mem) >= size {
+		mem, v.used = v.mem, now
+	} else {
+		mem, err = syscall.Mmap(int(ph.fd), 0, size, syscall.PROT_READ, syscall.MAP_SHARED)
+		if err != nil {
+			return fail(fmt.Errorf("the picture's memory could not be looked at: %w", err))
+		}
+		if numbered {
+			if c.views == nil {
+				c.views = map[uint64]*view{}
+			}
+			if old := c.views[number]; old != nil {
+				syscall.Munmap(old.mem)
+			}
+			c.views[number] = &view{mem: mem, used: now}
+		} else {
+			defer syscall.Munmap(mem)
+		}
 	}
-	defer syscall.Munmap(mem)
-	if need := p.Width * p.Height * 4; cap(dst) < need {
+	c.forget(now)
+	step := 1
+	w, h = p.Width, p.Height
+	if how.Half && p.Width >= 640 && p.Height >= 360 {
+		step, w, h = 2, p.Width/2, p.Height/2
+	}
+	if !Fits(len(mem)-p.Offset, w, h, p.Pitch, p.Format, step) {
+		return fail(fmt.Errorf("the display's picture does not fit its own memory (%dx%d, rows of %d bytes, %d bytes)", p.Width, p.Height, p.Pitch, len(mem)))
+	}
+	if need := w * h * 4; cap(dst) < need {
 		dst = make([]byte, need)
 	} else {
 		dst = dst[:need]
 	}
-	if err := Convert(dst, mem[p.Offset:], p.Width, p.Height, p.Pitch, p.Format); err != nil {
-		return nil, 0, 0, 0, err
+	if len(how.Prev) > 0 && &how.Prev[0] == &dst[0] {
+		how.Prev = nil // (the same memory cannot be both)
 	}
-	return dst, p.Width, p.Height, gp.fbID, nil
+	changed = ReadChanged(dst, how.Prev, mem[p.Offset:], w, h, p.Pitch, p.Format, step, how.Phase, how.Full)
+	return dst, w, h, gp.fbID, changed, nil
 }
 
 // Cards lists the display devices there are.

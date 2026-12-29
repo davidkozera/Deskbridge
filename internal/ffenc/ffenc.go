@@ -84,13 +84,29 @@ func Kinds() []Kind {
 		// A Raspberry Pi up to the 4 has an H.264 encoder of its own,
 		// reached through Linux's video devices. (On anything else this
 		// fails its trial and is passed over.)
-		{H264, "the video hardware (V4L2)", true, func(bitrate int) []string {
-			return append([]string{"-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-bf", "0", "-g", "100000"}, rate(bitrate)...)
-		}},
+		// It is particular about what it is asked, so it is asked a few
+		// ways, plainest first; the first that works is the one used.
+		{H264, v4l2, true, v4l2Args("yuv420p", "-g", "100000")},
+		{H264, v4l2, true, v4l2Args("nv12", "-g", "100000")},
+		{H264, v4l2, true, v4l2Args("yuv420p")},
+		{H264, v4l2, true, v4l2Args("yuv420p", "-num_output_buffers", "4", "-num_capture_buffers", "4", "-g", "100000")},
 		{H264, "the processor (x264)", false, func(bitrate int) []string {
 			return append([]string{"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
 				"-x264-params", "keyint=100000:scenecut=0", "-threads", strconv.Itoa(SoftwareThreads)}, rate(bitrate)...)
 		}},
+	}
+}
+
+const v4l2 = "the video hardware (V4L2)"
+
+// v4l2Args asks for the video hardware's H.264 encoder, with pictures
+// handed to it in the given layout. Only a bit rate is asked for: the
+// hardware decides the rest, and refuses much of what a software encoder
+// takes.
+func v4l2Args(layout string, extra ...string) func(int) []string {
+	return func(bitrate int) []string {
+		args := append([]string{"-c:v", "h264_v4l2m2m", "-pix_fmt", layout}, extra...)
+		return append(args, "-b:v", strconv.Itoa(bitrate))
 	}
 }
 
@@ -217,6 +233,11 @@ func (e *Encoder) Encode(pix []byte, stride int) ([]Packet, error) {
 		return nil, e.problem()
 	default:
 	}
+	// An encoder that has stopped taking pictures (hardware ones can
+	// seize up) would hold this up for ever: it is given a few seconds,
+	// then stopped, which is reported like any other failure.
+	stuck := time.AfterFunc(stuckAfter, func() { e.cmd.Process.Kill() })
+	defer stuck.Stop()
 	var err error
 	if stride == e.W {
 		_, err = e.in.Write(pix[:e.W*e.H*4])
@@ -341,7 +362,9 @@ func Working() ([]Kind, string) {
 				continue
 			}
 			if err := try(k); err != nil {
-				notes = append(notes, CodecName(k.Codec)+" on "+k.Name+": "+err.Error())
+				// (Asked how: the same hardware may be asked several ways.)
+				asked := k.args(1_000_000)
+				notes = append(notes, CodecName(k.Codec)+" on "+k.Name+" ["+strings.Join(asked[:min(len(asked), 8)], " ")+"]: "+err.Error())
 				continue
 			}
 			working = append(working, k)
@@ -351,6 +374,13 @@ func Working() ([]Kind, string) {
 	return working, probeNote
 }
 
+// stuckAfter is how long an encoder may go without taking a picture it is
+// handed before it is given up on.
+const stuckAfter = 4 * time.Second
+
+// try tries a way of encoding, giving up on one that does not finish in
+// good time: a hardware encoder that is there but does not work may
+// neither fail nor answer.
 func try(k Kind) error {
 	const w, h = 640, 368
 	e, err := Start(k, w, h, 30, 2_000_000)
@@ -358,6 +388,18 @@ func try(k Kind) error {
 		return err
 	}
 	defer e.Close()
+	done := make(chan error, 1)
+	go func() { done <- trial(e, w, h) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(6 * time.Second):
+		e.cmd.Process.Kill() // (which also lets the trial, wherever it is waiting, finish)
+		return errors.New("it did not answer within six seconds")
+	}
+}
+
+func trial(e *Encoder, w, h int) error {
 	pix := make([]byte, w*h*4)
 	got := 0
 	for i := 0; i < 4; i++ {

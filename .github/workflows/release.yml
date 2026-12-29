@@ -99,7 +99,6 @@ jobs:
           go run ./tools/sign -version "${{ steps.version.outputs.version }}" "dist/Deskbridge-Setup-${{ steps.version.outputs.version }}.exe"
           go run ./tools/sign -steamos -version "${{ steps.version.outputs.version }}" dist/deskbridge-steamos
           go run ./tools/sign -relay -version "${{ steps.version.outputs.version }}" dist/deskbridge-relay
-          go run ./tools/sign -pi -version "${{ steps.version.outputs.version }}" dist/deskbridge-pi
           go run ./tools/sign -qnap -version "${{ steps.version.outputs.version }}" dist/deskbridge-qnap
           go run ./tools/sign -batocera -version "${{ steps.version.outputs.version }}" dist/deskbridge-batocera
 
@@ -144,8 +143,6 @@ jobs:
             "dist/deskbridge-steamos.sig" \
             "dist/deskbridge-relay" \
             "dist/deskbridge-relay.sig" \
-            "dist/deskbridge-pi" \
-            "dist/deskbridge-pi.sig" \
             "dist/deskbridge-qnap" \
             "dist/deskbridge-qnap.sig" \
             "dist/Deskbridge-$V-QNAP.qpkg" \

@@ -72,7 +72,7 @@ const (
 	modeGame
 	modeDesktopX11
 	modeDesktopWayland
-	modeDirect // no desktop: the display is read directly (a Raspberry Pi running RetroPie; see pi.go)
+	modeDirect // no desktop: the display is read directly (Batocera; see direct_screen.go)
 )
 
 // Frames the helper has delivered whole, and as only the parts that
@@ -239,14 +239,9 @@ func detect() (mode int, display, xauthority string) {
 	case "direct":
 		return modeDirect, "", ""
 	}
-	if isPi() {
-		// A Pi running RetroPie has no desktop: whatever is drawing draws
-		// straight to the display, and that is where it is read from.
-		return modeDirect, "", ""
-	}
 	if isBatocera() {
 		// Batocera draws through a compositor, but what is on the display
-		// is read as on RetroPie, with another way kept back (see
+		// is read straight from it, with another way kept back (see
 		// batocera.go).
 		return modeDirect, "", ""
 	}
