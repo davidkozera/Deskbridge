@@ -49,6 +49,7 @@ type savedServer struct {
 	pi                         bool // ... and of those, a Raspberry Pi
 	nas                        bool // ... or a QNAP NAS
 	bato                       bool // ... or a Raspberry Pi running Batocera
+	kin                        bool // ... or a Kindle
 }
 
 func (o savedServer) key() string { return strings.ToLower(net.JoinHostPort(o.host, o.port)) }
@@ -108,7 +109,7 @@ func checkServers() {
 				m, state := openMaintenance(*o, false)
 				o.state = state
 				if m != nil {
-					o.version, o.steamos, o.pi, o.nas, o.bato = m.version, m.steamos, m.pi, m.nas, m.bato
+					o.version, o.steamos, o.pi, o.nas, o.bato, o.kin = m.version, m.steamos, m.pi, m.nas, m.bato, m.kin
 					m.close()
 				}
 				// An old server and a wrong password look the same from
@@ -136,7 +137,7 @@ func checkServers() {
 //
 // deckToo says whether target has a Steam Deck server; if not, saved Steam
 // Decks are left out.
-func behind(target string, deckToo, piToo, nasToo, batoToo bool) []savedServer {
+func behind(target string, deckToo, piToo, nasToo, batoToo, kinToo bool) []savedServer {
 	list := savedServers.Load()
 	if list == nil {
 		return nil
@@ -149,7 +150,7 @@ func behind(target string, deckToo, piToo, nasToo, batoToo bool) []savedServer {
 	}
 	var out []savedServer
 	for _, o := range *list {
-		if connected[o.key()] || (o.steamos && !o.pi && !o.nas && !o.bato && !deckToo) || (o.pi && !piToo) || (o.nas && !nasToo) || (o.bato && !batoToo) {
+		if connected[o.key()] || (o.steamos && !o.pi && !o.nas && !o.bato && !o.kin && !deckToo) || (o.pi && !piToo) || (o.nas && !nasToo) || (o.bato && !batoToo) || (o.kin && !kinToo) {
 			continue
 		}
 		switch o.state {
@@ -176,6 +177,7 @@ type maintenance struct {
 	pi      bool   // ... and of those, a Raspberry Pi
 	nas     bool   // ... or a QNAP NAS
 	bato    bool   // ... or a Raspberry Pi running Batocera
+	kin     bool   // ... or a Kindle
 	result  chan []byte
 	woke    chan byte // its answer to being asked to wake another PC: how many networks the wake-up went out on
 	done    chan struct{}
@@ -262,6 +264,10 @@ func openMaintenance(o savedServer, takeOver bool) (*maintenance, int) {
 			m.version, m.bato = strings.CutSuffix(v, update.BatoceraMark)
 			m.steamos = m.bato
 		}
+		if !m.steamos {
+			m.version, m.kin = strings.CutSuffix(v, update.KindleMark)
+			m.steamos = m.kin
+		}
 	case <-m.done:
 		m.close()
 		return nil, serverUnreachable
@@ -316,10 +322,10 @@ func updateServer(o savedServer, pk *packages) (string, savedServer) {
 		return o.name + ": its saved password was not accepted.", o
 	}
 	defer m.close()
-	o.version, o.steamos, o.pi, o.nas, o.bato = m.version, m.steamos, m.pi, m.nas, m.bato
-	signature, installer, ok := pk.suited(m.steamos, m.pi, m.nas, m.bato)
+	o.version, o.steamos, o.pi, o.nas, o.bato, o.kin = m.version, m.steamos, m.pi, m.nas, m.bato, m.kin
+	signature, installer, ok := pk.suited(m.steamos, m.pi, m.nas, m.bato, m.kin)
 	if !ok {
-		return o.name + ": not updated: version " + version + " has no " + linuxKind(m.pi, m.nas, m.bato) + " server.", o
+		return o.name + ": not updated: version " + version + " has no " + linuxKind(m.pi, m.nas, m.bato, m.kin) + " server.", o
 	}
 	if m.version != "" && !update.Allowed(m.version, version) {
 		if m.version == version {
@@ -355,7 +361,7 @@ func updateServers(list []savedServer, pk *packages) string {
 		for _, a := range after {
 			for j := range merged {
 				if merged[j].key() == a.key() {
-					merged[j].state, merged[j].version, merged[j].steamos, merged[j].pi, merged[j].nas, merged[j].bato = a.state, a.version, a.steamos, a.pi, a.nas, a.bato
+					merged[j].state, merged[j].version, merged[j].steamos, merged[j].pi, merged[j].nas, merged[j].bato, merged[j].kin = a.state, a.version, a.steamos, a.pi, a.nas, a.bato, a.kin
 				}
 			}
 		}

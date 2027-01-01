@@ -92,7 +92,7 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 			case update.Verify(u.version, data, u.signature) == nil:
 				// The genuine setup program, but the one for Windows.
 				u.refuse("it is a " + deviceName() + " and was sent the Windows setup program. Update the Deskbridge client first; newer ones send a " + deviceName() + " its own update.")
-			case update.VerifySteamOS(u.version, data, u.signature) == nil || update.VerifyPi(u.version, data, u.signature) == nil || update.VerifyQNAP(u.version, data, u.signature) == nil || update.VerifyBatocera(u.version, data, u.signature) == nil:
+			case update.VerifySteamOS(u.version, data, u.signature) == nil || update.VerifyPi(u.version, data, u.signature) == nil || update.VerifyQNAP(u.version, data, u.signature) == nil || update.VerifyBatocera(u.version, data, u.signature) == nil || update.VerifyKindle(u.version, data, u.signature) == nil:
 				// Genuine, but for the other kind of Linux server.
 				u.refuse("it is a " + deviceName() + " and was sent the update for another kind of computer. Update the Deskbridge client first.")
 			default:
@@ -120,13 +120,17 @@ func (u *updateReceiver) handle(t byte, p []byte) bool {
 
 // verifyOwn checks an update against the signature for this kind of
 // server: a Steam Deck takes the Steam Deck server, a QNAP NAS the QNAP
-// server, a Batocera the Batocera server, and none another's.
+// server, a Batocera the Batocera server, a Kindle the Kindle server, and
+// none another's.
 func verifyOwn(version string, program []byte, signature string) error {
 	if isQNAP() {
 		return update.VerifyQNAP(version, program, signature)
 	}
 	if isBatocera() {
 		return update.VerifyBatocera(version, program, signature)
+	}
+	if isKindle() {
+		return update.VerifyKindle(version, program, signature)
 	}
 	return update.VerifySteamOS(version, program, signature)
 }
@@ -142,6 +146,9 @@ func selfPath() (string, error) {
 // replaceSelf swaps this program's file for the new one. The copy that is
 // running carries on from the old file until it restarts.
 func replaceSelf(program []byte) error {
+	if isKindle() {
+		return kindleReplace(program) // kept on the Kindle's drive, with the one before to go back to
+	}
 	exe, err := selfPath()
 	if err != nil {
 		return err
@@ -160,6 +167,10 @@ func replaceSelf(program []byte) error {
 // restartSelf starts the new version in place of this one.
 func restartSelf() {
 	time.Sleep(700 * time.Millisecond) // let the answer reach the client
+	if isKindle() {
+		kindleRestart() // (comes back only if the new version could not be started)
+		return
+	}
 	if os.Getenv("INVOCATION_ID") != "" {
 		// Started by the service manager, which starts it again (the
 		// service is set to restart whenever it stops).

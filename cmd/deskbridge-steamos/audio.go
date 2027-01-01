@@ -187,6 +187,10 @@ func (h *soundHub) start() {
 			return
 		}
 	}
+	if isKindle() {
+		h.failed = true // a Kindle plays nothing a client could be sent
+		return
+	}
 	if isBatocera() {
 		// On Batocera, whichever of its recorders is there and works
 		// (see batocera.go).

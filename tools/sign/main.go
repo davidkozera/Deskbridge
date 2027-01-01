@@ -35,6 +35,7 @@ func main() {
 	pi := flag.Bool("pi", false, "the file is the Raspberry Pi (RetroPie) server, which is no longer built")
 	qnap := flag.Bool("qnap", false, "the file is the QNAP server, not the Windows setup program")
 	batocera := flag.Bool("batocera", false, "the file is the Batocera server, not the Windows setup program")
+	kindle := flag.Bool("kindle", false, "the file is the Kindle server, not the Windows setup program")
 	flag.Parse()
 
 	if *genkey {
@@ -75,6 +76,9 @@ func main() {
 	}
 	if *batocera {
 		sig, check = update.SignBatocera(seed, *version, installer), update.VerifyBatocera
+	}
+	if *kindle {
+		sig, check = update.SignKindle(seed, *version, installer), update.VerifyKindle
 	}
 	if *qnap {
 		sig, check = update.SignQNAP(seed, *version, installer), update.VerifyQNAP

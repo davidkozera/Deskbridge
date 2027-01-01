@@ -239,6 +239,9 @@ func detect() (mode int, display, xauthority string) {
 	case "direct":
 		return modeDirect, "", ""
 	}
+	if isKindle() {
+		return modeDirect, "", "" // the Kindle's own screen (see kindle.go)
+	}
 	if isBatocera() {
 		// Batocera draws through a compositor, but what is on the display
 		// is read straight from it, with another way kept back (see
@@ -342,7 +345,9 @@ func (s *screen) run() {
 		case modeDesktopWayland:
 			s.runWayland()
 		case modeDirect:
-			if isBatocera() {
+			if isKindle() {
+				s.runKindle()
+			} else if isBatocera() {
 				s.runBatocera()
 			} else {
 				s.runDirect()

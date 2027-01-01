@@ -266,6 +266,7 @@ type link struct {
 	pi          atomic.Bool            // ... and of those, a Raspberry Pi
 	nas         atomic.Bool            // ... or a QNAP NAS
 	bato        atomic.Bool            // ... or a Raspberry Pi running Batocera
+	kin         atomic.Bool            // ... or a Kindle
 	gameSize    atomic.Bool            // it shows games at half size unless asked not to (proto.Feat2GameSize)
 	linkKbit    atomic.Int64           // what the server measured the connection to carry, 0 if it showed no limit
 	linkMs      atomic.Int32           // and its round trip, 0 until measured
@@ -903,7 +904,9 @@ func refreshVersionLine() {
 		server = "version not reported" // servers older than 1.1.0 do not say
 		if v := l.version.Load(); v != nil {
 			server = *v
-			if l.bato.Load() {
+			if l.kin.Load() {
+				server += " (Kindle)"
+			} else if l.bato.Load() {
 				server += " (Batocera)"
 			} else if l.nas.Load() {
 				server += " (QNAP)"
@@ -990,6 +993,7 @@ func applySettings() {
 	o := readOptions()
 	audioOn.Store(o.audio)
 	clipOn.Store(o.clip)
+	soundShown()
 	if active != nil {
 		active.opts = o
 		if active.l != nil {
@@ -1820,7 +1824,12 @@ func receiver(l *link) {
 				if !deck && !pi && !nas {
 					v, bato = strings.CutSuffix(v, update.BatoceraMark) // and a Raspberry Pi running Batocera
 				}
-				l.steamos.Store(deck || pi || nas || bato)
+				kin := false
+				if !deck && !pi && !nas && !bato {
+					v, kin = strings.CutSuffix(v, update.KindleMark) // and a Kindle
+				}
+				l.steamos.Store(deck || pi || nas || bato || kin)
+				l.kin.Store(kin)
 				l.pi.Store(pi)
 				l.nas.Store(nas)
 				l.bato.Store(bato)

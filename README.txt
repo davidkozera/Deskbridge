@@ -627,6 +627,122 @@ BATOCERA
   restarts into it.
 
 
+KINDLE
+  Deskbridge for Kindle lets a client on a Windows PC see a jailbroken
+  Kindle's screen and tap it: whatever the Kindle is showing, the
+  Homelab dashboard included. New in 1.14.0-alpha.33, made for a Kindle
+  Paperwhite (11th generation) on firmware 5.19.2, and not yet tried on
+  a real one: see "If something is wrong" below. The Kindle must be
+  jailbroken, with library items that are scripts working (as they do
+  after the usual jailbreak and its hotfix).
+
+  What it is and is not. An e-ink screen changes a few times a second
+  at best, so this is for looking at the Kindle and working its
+  screens, not for anything that moves. There is no keyboard and no
+  sound: the left mouse button is a finger, and a drag is a swipe.
+
+  To install, with the Kindle connected to the PC by its USB cable:
+    1. Download Deskbridge-VERSION-Kindle.zip from the release of the
+       version wanted (the one your client says it is):
+         https://github.com/davidkozera/Deskbridge/releases
+    2. Open the zip. Inside are two folders, "deskbridge" and
+       "documents".
+    3. Open the Kindle in File Explorer, and drag both folders onto
+       its top level (where its own "documents" folder is), answering
+       yes to merging "documents". That puts in place:
+         deskbridge\deskbridge-kindle        the server
+         deskbridge\setup.sh                 what the library items run
+         documents\Deskbridge.sh             the library item Deskbridge
+         documents\DeskbridgeProbe.sh        the item Deskbridge Probe
+    4. Eject the Kindle and unplug it. If the Homelab dashboard is
+       open, tap Exit to get to the library.
+    5. In the library, tap Deskbridge. After a few seconds it writes
+       on the screen that it is running, the Kindle's address, the
+       password it made for itself, and whether it will start with the
+       Kindle. (The same is put in deskbridge\status.txt, for reading
+       over USB.) Tapping anything puts the library back.
+    6. In the Deskbridge client, connect to that address with that
+       password.
+
+  Tapping Deskbridge again at any time shows the address and password
+  again, and starts the server afresh.
+
+  Starting with the Kindle. Tapping Deskbridge writes one small file
+  into the Kindle's own system, /etc/upstart/deskbridge.conf, which
+  starts the server about twenty seconds after the Kindle's screens
+  are up. Three things keep it from ever getting in the Kindle's way:
+  - It holds nothing up: the job is over at once, and the starting is
+    done in the background.
+  - A file named disable.txt in the deskbridge folder switches it off.
+    Make one over USB (an empty text file will do) and the server is
+    not started. Tapping Deskbridge in the library while it is there
+    also stops the server and takes the start-up file away again;
+    delete disable.txt and tap Deskbridge to have it back.
+  - If the Kindle restarts three times within a minute of Deskbridge
+    starting, Deskbridge stops starting itself, and says so in
+    deskbridge\log.txt, until Deskbridge is tapped in the library.
+  An update of the Kindle's firmware from Amazon replaces the Kindle's
+  system, and with it that file (and usually the jailbreak). After
+  one, tap Deskbridge once more.
+
+  Where things are. Everything is in the "deskbridge" folder on the
+  Kindle's drive: the program, "config" with the password
+  (config\password.txt) and relay settings, log.txt and status.txt.
+  The server never runs from there: it runs from a copy in the
+  Kindle's memory, so the drive can be handed to a PC over USB, and
+  the files replaced, while it runs. It runs as the Kindle's
+  administrator, which reading the screen and touching it need.
+  Anyone who can plug the Kindle into a computer can read the password
+  file.
+
+  Being reachable. A Kindle's own firewall turns away everything that
+  comes to it from the network. While the server runs it keeps one
+  rule there that lets clients reach its port (47600), and looks every
+  minute that the rule is still in place. The rule is gone when the
+  Kindle restarts and put back when the server starts.
+
+  Staying awake. The Kindle is kept from going to sleep while a client
+  is connected, or while it is on a charger. Otherwise it sleeps as it
+  always does, and a sleeping Kindle turns its Wi-Fi off: it cannot be
+  reached until someone wakes it with its button. So to reach it at any
+  time, leave it on a charger. (The Homelab dashboard has its own
+  rules: at night it puts the Kindle to sleep with the Wi-Fi off even
+  on a charger, and the Kindle cannot be reached then either.)
+
+  Taps. A tap is written into the Kindle's own touch screen device
+  (whichever of /dev/input/event* reports where fingers are), in that
+  device's own measure, as the sequence a finger makes: its place, a
+  touch number, "touching", and the matching release. Whatever reads
+  the touch screen takes it for the glass: the Kindle's own screens,
+  and the Homelab dashboard too, which keeps the touch screen to itself
+  (what is written into the device goes to whoever is keeping it).
+  deskbridge\log.txt says which device is used, where the first five
+  taps of each session were written, and any error opening or writing
+  to it. (Up to 1.14.0-alpha.34 a tap was held back whenever a program
+  kept the touch screen to itself, which is why none arrived.)
+
+  Updating. Like every other server: Check for updates in the client
+  sends a Kindle its own signed update, and the server restarts as the
+  new version on its own. The version before is kept beside it, and
+  put back if the Kindle restarts before the new one has run a minute.
+
+  The relay works as on any server: put relay.txt in deskbridge\config
+  (see INTERNET) and tap Deskbridge.
+
+  If something is wrong, tap Deskbridge Probe in the library. It asks
+  for one tap of the screen, then writes deskbridge\probe.txt and
+  deskbridge\deskbridge-screen.png: what the Kindle says about its
+  screen, its touch screen, its storage and its start-up jobs, what a
+  real tap looks like, and the picture as Deskbridge reads it. Neither
+  holds the password or the Kindle's address. deskbridge\log.txt is
+  the server's own log, and deskbridge\setup.log what the last tap of
+  a library item did.
+
+  To remove it: make disable.txt in the deskbridge folder, tap
+  Deskbridge in the library (which stops it and removes the start-up
+  file), then delete the deskbridge folder and the two files in
+  documents over USB.
+
 QNAP NAS
   Deskbridge for a QNAP NAS shows HD Station (HybridDesk Station): the
   screen the NAS puts out of its HDMI port, with QNAP's own desktop of
@@ -1085,14 +1201,18 @@ USING THE CLIENT
 
   - Click a tab to switch to it. Ctrl+Alt+PageDown and Ctrl+Alt+PageUp
     step to the next and previous tab, which also works in full screen.
-  - The strip ends with three icons; rest the pointer on one to see
+  - The strip ends with four icons; rest the pointer on one to see
     its name. The signal bars show how good the connection in front is,
     one to four of them, and open a card with the details: how the
     connection reaches the PC, its speed and round trip as the server
     measures them, the frames arriving each second, and the remote
     screen's size. (Few frames arrive while nothing on the remote
     screen is changing; that is normal.) Click the bars again, or the
-    remote screen, to close it. "Send to remote PC" opens a menu
+    remote screen, to close it. The loudspeaker beside them turns the
+    remote PC's sound off and on for the connection in front: it is
+    the "Play sound from the remote PC" setting, so off means the
+    server sends no sound at all, and it is remembered with the
+    connection. "Send to remote PC" opens a menu
     (Ctrl+Alt+Del, Lock, Task Manager and so on) and "Full screen" does
     what it says.
   - In full screen the strip is put away. Rest the pointer at the very
@@ -1262,6 +1382,8 @@ USING THE CLIENT
   Picture quality              Affects photos and video; text is always
                                sent pixel-perfect.
   Play sound from the remote PC
+                               Also the loudspeaker icon at the end of
+                               the tab strip.
   Let the remote PC go to sleep
                                Off: the remote PC stays awake so you can
                                always reach it. On: it sleeps on its

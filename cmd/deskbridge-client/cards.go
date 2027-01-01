@@ -83,7 +83,7 @@ func placeCards(vx, vy, cw, ch int) {
 	at := [2]int32{rc.left, rc.bottom}
 	pScreenToClient.Call(hMain, uintptr(unsafe.Pointer(&at)))
 	g := stripGeometry()
-	x := int(at[0]) + g.sendX - sc(qualityW)
+	x := int(at[0]) + g.soundX - sc(qualityW)
 	x = min(max(x, vx+sc(8)), max(cw-sc(qualityW)-sc(8), 0))
 	placeCard(hLinkCard, x, int(at[1])+sc(6), sc(qualityW), sc(qualityH), show)
 

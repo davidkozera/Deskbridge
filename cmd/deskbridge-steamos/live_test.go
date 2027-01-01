@@ -237,7 +237,11 @@ func TestLiveUpdate(t *testing.T) {
 	_, tc2, after := connect()
 	tc2.Close()
 	t.Log("after:", after)
-	if after != version+" (SteamOS)" {
+	mark := " (SteamOS)"
+	if m := os.Getenv("DESKBRIDGE_TEST_MARK"); m != "" {
+		mark = m // (the script is driving another kind of server)
+	}
+	if after != version+mark {
 		t.Fatal("the server did not come back as the new version")
 	}
 }

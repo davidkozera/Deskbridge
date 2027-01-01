@@ -249,6 +249,8 @@ const (
 	iconScreen       = "\uE7F4"
 	iconGlobe        = "\uE774"
 	iconHome         = "\uE80F"
+	iconSpeaker      = "\uE767"
+	iconSpeakerOff   = "\uE74F"
 	iconFullScreen   = ""
 	iconBackToWindow = ""
 )
@@ -648,7 +650,7 @@ var pGetStockObject = gdi32.NewProc("GetStockObject")
 var (
 	hTip    uintptr
 	tipText = map[string]*uint16{} // kept, because the tooltips hold on to them
-	tipsNow [4 + tabTips]struct {
+	tipsNow [5 + tabTips]struct {
 		area rect
 		text string
 	}
@@ -698,11 +700,16 @@ func placeTips() {
 	if barPinned {
 		pin = "Let this toolbar hide again"
 	}
-	want := [4 + tabTips]struct {
+	sound := "Sound from the remote PC is on. Click to turn it off"
+	if !checked(hAudio) {
+		sound = "Sound from the remote PC is off. Click to turn it on"
+	}
+	want := [5 + tabTips]struct {
 		area rect
 		text string
 	}{
-		{span(g.barsX, g.sendX), "Connection quality"},
+		{span(g.barsX, g.soundX), "Connection quality"},
+		{span(g.soundX, g.sendX), sound},
 		{span(g.sendX, g.fullX), "Send to remote PC"},
 		{span(g.fullX, g.pinX), full},
 		{span(g.pinX, g.width), pin}, // no width at all unless in full screen
@@ -710,9 +717,9 @@ func placeTips() {
 	// Over each tab's badge: who is connected to that PC. A tab with no
 	// badge keeps its tooltip, with no area to show it over.
 	for i := 0; i < tabTips; i++ {
-		want[4+i].text = "-"
+		want[5+i].text = "-"
 		if from, to, ok := badgeSpan(i, g); ok {
-			want[4+i].area, want[4+i].text = span(from, to), badgeTip(tabs[i])
+			want[5+i].area, want[5+i].text = span(from, to), badgeTip(tabs[i])
 		}
 	}
 	for i, t := range want {

@@ -342,3 +342,22 @@ func TestBatoceraSignature(t *testing.T) {
 		t.Fatal("another server's signature passed for a Batocera")
 	}
 }
+
+// A Kindle server's update passes only for a Kindle server.
+func TestKindleSignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := trusted
+	trusted = base64.StdEncoding.EncodeToString(pub)
+	defer func() { trusted = old }()
+	program := []byte("\x7fELF the Kindle server")
+	sig := SignKindle(priv.Seed(), "1.14.0", program)
+	if err := VerifyKindle("1.14.0", program, sig); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyKindle("1.14.1", program, sig) == nil || VerifySteamOS("1.14.0", program, sig) == nil || VerifyBatocera("1.14.0", program, sig) == nil || VerifyQNAP("1.14.0", program, sig) == nil || Verify("1.14.0", program, sig) == nil {
+		t.Fatal("a Kindle signature passed for something else")
+	}
+	if VerifyKindle("1.14.0", program, SignBatocera(priv.Seed(), "1.14.0", program)) == nil || VerifyKindle("1.14.0", program, SignSteamOS(priv.Seed(), "1.14.0", program)) == nil {
+		t.Fatal("another server's signature passed for a Kindle")
+	}
+}

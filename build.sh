@@ -64,6 +64,22 @@ if pkg-config --exists libpipewire-0.3; then
 	mv "$WORK/out.zip" "dist/Deskbridge-$VERSION-Batocera.zip"
 	rm -rf "$WORK"
 	echo "Built dist/Deskbridge-$VERSION-Batocera.zip"
+	# And for a jailbroken Kindle (see README: KINDLE): its "kindle"
+	# edition, for the Kindle's 32-bit Arm processor, and a zip laid out
+	# like the Kindle's drive, so that unpacking it there puts the
+	# program's folder and its two library items in their places.
+	GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS -X main.edition=kindle" -o dist/deskbridge-kindle ./cmd/deskbridge-steamos
+	echo "Built dist/deskbridge-kindle"
+	WORK=$(mktemp -d)
+	cp -r kindle/. "$WORK/"
+	cp dist/deskbridge-kindle "$WORK/deskbridge/"
+	# (Scripts with Windows line endings would not run on the Kindle.)
+	if grep -l "$(printf '\r')" "$WORK/deskbridge/setup.sh" "$WORK"/documents/*.sh cmd/deskbridge-steamos/kindle-upstart.conf; then echo "A Kindle script has Windows line endings."; exit 1; fi
+	rm -f "dist/Deskbridge-$VERSION-Kindle.zip"
+	(cd "$WORK" && zip -q -r out.zip deskbridge documents)
+	mv "$WORK/out.zip" "dist/Deskbridge-$VERSION-Kindle.zip"
+	rm -rf "$WORK"
+	echo "Built dist/Deskbridge-$VERSION-Kindle.zip"
 	# And for a QNAP NAS showing HD Station (see README: QNAP NAS): its
 	# "qnap" edition, and the package App Center installs it from. The
 	# package is put together with QNAP's own kit, QDK (github.com/
