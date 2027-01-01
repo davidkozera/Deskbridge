@@ -56,6 +56,9 @@ const (
 
 // qnapDir is the app's folder: the one this program is in.
 func qnapDir() string {
+	if isKindle() {
+		return kindleDir() // (a Kindle keeps it on its drive and runs a copy: see kindle.go)
+	}
 	if exe, err := selfPath(); err == nil {
 		return filepath.Dir(exe)
 	}
@@ -401,6 +404,18 @@ func runningCopy() int {
 // qnapStart puts the server in the background, where it carries on
 // after whoever started it has gone.
 func qnapStart() {
+	if isKindle() {
+		// From a fresh copy of what is on the Kindle's drive (see kindle.go).
+		if runningCopy() != 0 {
+			fmt.Println("Deskbridge is already running.")
+		} else if err := kindleStart(); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not start Deskbridge:", err)
+			os.Exit(1)
+		} else {
+			fmt.Println("Deskbridge started.")
+		}
+		return
+	}
 	if pid := runningCopy(); pid != 0 {
 		fmt.Println("Deskbridge is already running.")
 		return

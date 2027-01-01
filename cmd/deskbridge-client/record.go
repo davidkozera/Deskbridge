@@ -149,7 +149,9 @@ func saveDiagnostics() {
 				version = *v
 			}
 			kind := "Windows"
-			if l.bato.Load() {
+			if l.kin.Load() {
+				kind = "Kindle"
+			} else if l.bato.Load() {
 				kind = "Batocera"
 			} else if l.nas.Load() {
 				kind = "QNAP"

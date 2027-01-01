@@ -353,6 +353,33 @@ func VerifyBatocera(version string, program []byte, signature string) error {
 	return verifyMessage(trusted, version, batoceraMessage(version, program), signature)
 }
 
+// KindleAsset is the Kindle server's file name in a release, and
+// KindleMark what follows the version number in what such a server says
+// its version is. It is a Linux server for a jailbroken Kindle (see
+// cmd/deskbridge-steamos's kindle.go); it takes an update of its own,
+// signed in its own name.
+const (
+	KindleAsset = "deskbridge-kindle"
+	KindleMark  = " (Kindle)"
+)
+
+func kindleMessage(version string, program []byte) []byte {
+	sum := sha256.Sum256(program)
+	return []byte("Deskbridge update v1 for Kindle\n" + version + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// SignKindle produces the signature file's contents for the Kindle
+// server.
+func SignKindle(seed []byte, version string, program []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(seed), kindleMessage(version, program)))
+}
+
+// VerifyKindle checks that program is the genuine Kindle server of that
+// version.
+func VerifyKindle(version string, program []byte, signature string) error {
+	return verifyMessage(trusted, version, kindleMessage(version, program), signature)
+}
+
 // RelayAsset is the relay's file name in a release: the program that runs
 // in the relay's container, for a relay to fetch and restart into (see
 // internal/selfupdate).
@@ -423,7 +450,12 @@ type Release struct {
 	qnapSigURL     string
 	batoceraURL    string // the Batocera server and its signature, if the version has them
 	batoceraSigURL string
+	kindleURL      string // the Kindle server and its signature, if the version has them
+	kindleSigURL   string
 }
+
+// HasKindle reports whether the version includes a Kindle server.
+func (r Release) HasKindle() bool { return r.kindleURL != "" && r.kindleSigURL != "" }
 
 // HasBatocera reports whether the version includes a Batocera server.
 func (r Release) HasBatocera() bool { return r.batoceraURL != "" && r.batoceraSigURL != "" }
@@ -517,6 +549,10 @@ func fromDoc(doc releaseDoc) (Release, error) {
 			r.batoceraURL = a.URL
 		case BatoceraAsset + ".sig":
 			r.batoceraSigURL = a.URL
+		case KindleAsset:
+			r.kindleURL = a.URL
+		case KindleAsset + ".sig":
+			r.kindleSigURL = a.URL
 		case RelayAsset:
 			r.relayURL = a.URL
 		case RelayAsset + ".sig":
@@ -667,6 +703,27 @@ func DownloadBatocera(ctx context.Context, r Release) (program []byte, signature
 	}
 	signature = string(bytes.TrimSpace(sig))
 	if err := VerifyBatocera(r.Version, program, signature); err != nil {
+		return nil, "", err
+	}
+	return program, signature, nil
+}
+
+// DownloadKindle fetches a release's Kindle server and its signature,
+// and checks the one against the other.
+func DownloadKindle(ctx context.Context, r Release) (program []byte, signature string, err error) {
+	if !r.HasKindle() {
+		return nil, "", errors.New("version " + r.Version + " has no Kindle server")
+	}
+	sig, err := get(ctx, r.kindleSigURL, 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the signature: %w", err)
+	}
+	program, err = get(ctx, r.kindleURL, MaxInstaller)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading the Kindle server: %w", err)
+	}
+	signature = string(bytes.TrimSpace(sig))
+	if err := VerifyKindle(r.Version, program, signature); err != nil {
 		return nil, "", err
 	}
 	return program, signature, nil

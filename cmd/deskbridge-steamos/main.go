@@ -412,7 +412,9 @@ func run() {
 	if st, err := os.Stat(logPath()); err == nil && st.Size() > 1<<20 {
 		os.Rename(logPath(), logPath()+".old")
 	}
-	if f, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+	if isKindle() {
+		log.SetOutput(io.MultiWriter(os.Stderr, appendLog(logPath()))) // (never held open: see kindle.go)
+	} else if f, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
 		log.SetOutput(io.MultiWriter(os.Stderr, f))
 	}
 	key := proto.DeriveKey(pw)
@@ -430,6 +432,9 @@ func run() {
 	}
 	if isBatocera() {
 		batoceraStarting()
+	}
+	if isKindle() {
+		kindleStarting()
 	}
 	go scr.run()
 	relayMu.Lock()
@@ -467,6 +472,25 @@ func main() {
 			return
 		case "uninstall":
 			batoceraUninstall()
+			return
+		}
+	}
+	if isKindle() {
+		switch cmd {
+		case "status":
+			kindleStatus()
+			return
+		case "probe":
+			kindleProbe()
+			return
+		case "install":
+			kindleInstall()
+			return
+		case "boot":
+			kindleBoot()
+			return
+		case "uninstall":
+			fmt.Println("Put a file named disable.txt in the deskbridge folder on the Kindle's drive, and tap Deskbridge in the library.")
 			return
 		}
 	}

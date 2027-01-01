@@ -145,7 +145,7 @@ func drawn(fd int) {
 		events  int16
 		revents int16
 	}{int32(fd), 1 /* POLLIN */, 0}
-	wait := syscall.Timespec{Nsec: int64(20 * time.Millisecond)}
+	wait := syscall.NsecToTimespec(int64(20 * time.Millisecond))
 	syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&fds)), 1, uintptr(unsafe.Pointer(&wait)), 0, 0, 0)
 }
 

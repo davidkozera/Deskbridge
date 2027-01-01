@@ -36,6 +36,7 @@ func showOptions(o options) {
 	setChecked(hFast, o.fast)
 	audioOn.Store(o.audio)
 	clipOn.Store(o.clip)
+	soundShown()
 }
 
 // String is the form kept in the settings file: fps, quality, then the

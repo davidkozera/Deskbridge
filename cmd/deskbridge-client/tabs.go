@@ -810,12 +810,13 @@ func reconnectTimer(timer uintptr) {
 // at its right-hand end that keeps it on show.
 
 const (
-	tabCloseWidth  = 28 // the x at a tab's right-hand end, at 96 dpi
-	stripBarsWidth = 40 // the signal bars
-	stripSendWidth = 54 // the Send icon and its small arrow
-	stripFullWidth = 44 // the Full screen icon
-	stripPinWidth  = 40 // the toolbar's pin
-	stripGripWidth = 18 // the toolbar's handle, for moving it along
+	tabCloseWidth   = 28 // the x at a tab's right-hand end, at 96 dpi
+	stripBarsWidth  = 40 // the signal bars
+	stripSoundWidth = 40 // the loudspeaker: the remote PC's sound, on or off
+	stripSendWidth  = 54 // the Send icon and its small arrow
+	stripFullWidth  = 44 // the Full screen icon
+	stripPinWidth   = 40 // the toolbar's pin
+	stripGripWidth  = 18 // the toolbar's handle, for moving it along
 
 	timerBarShow  = 5 // the pointer has rested at the top edge: show the toolbar
 	timerBarHide  = 6 // while the toolbar is on show: has the pointer left it?
@@ -826,6 +827,7 @@ const (
 const (
 	iconNone = iota
 	iconBars
+	iconSound
 	iconSend
 	iconFull
 	iconPin
@@ -867,7 +869,8 @@ type stripParts struct {
 	width, tabW int
 	homeX       int // where the Home tab starts; it ends where the first tab starts
 	tabsX       int // where the first tab starts
-	barsX       int // where the signal bars, "Send", "Full screen" and the pin start
+	barsX       int // where the signal bars, the loudspeaker, "Send", "Full screen" and the pin start
+	soundX      int
 	sendX       int
 	fullX       int
 	pinX        int // the strip's width when there is no pin
@@ -888,11 +891,30 @@ func stripGeometry() stripParts {
 	g.tabsX += sc(stripHomeWidth)
 	g.fullX = max(g.pinX-sc(stripFullWidth), 0)
 	g.sendX = max(g.fullX-sc(stripSendWidth), 0)
-	g.barsX = max(g.sendX-sc(stripBarsWidth), 0)
+	g.soundX = max(g.sendX-sc(stripSoundWidth), 0)
+	g.barsX = max(g.soundX-sc(stripBarsWidth), 0)
 	if n := len(tabs); n > 0 {
 		g.tabW = max(min(sc(200), (g.barsX-g.tabsX)/n), sc(48))
 	}
 	return g
+}
+
+// toggleSound is the loudspeaker in the strip: the same as ticking or
+// unticking "Play sound from the remote PC" in the pane. Off, the server
+// in front is told to send no sound at all; it is kept with the
+// connection like the pane's other settings.
+func toggleSound() {
+	setChecked(hAudio, !checked(hAudio))
+	applySettings()
+}
+
+// soundShown has the strip's loudspeaker, and its tooltip, say what the
+// sound setting now is.
+func soundShown() {
+	if hTabs != 0 {
+		placeTips()
+		pInvalidateRect.Call(hTabs, 0, 0)
+	}
 }
 
 // tabAt says which tab is x pixels along the strip (-1 for none), and
@@ -924,6 +946,8 @@ func (g stripParts) iconAt(x int) int {
 		return iconFull
 	case x >= g.sendX:
 		return iconSend
+	case x >= g.soundX:
+		return iconSound
 	case x >= g.barsX:
 		return iconBars
 	case fullscreen && x < g.homeX:
@@ -990,7 +1014,7 @@ func dragTab(x int) {
 // wide: only as wide as it needs to be, so that the corners of the remote
 // screen stay reachable; in the middle unless it has been moved along.
 func barSpan(cw int) (x, w int) {
-	ends := stripGripWidth + stripBarsWidth + stripSendWidth + stripFullWidth + stripPinWidth
+	ends := stripGripWidth + stripBarsWidth + stripSoundWidth + stripSendWidth + stripFullWidth + stripPinWidth
 	w = min(max(len(tabs)*sc(160)+sc(ends+stripHomeWidth), sc(460)), cw*8/10)
 	return min(max((cw-w)/2+barOffset, 0), max(cw-w, 0)), w
 }
@@ -1248,6 +1272,10 @@ func tabsProc(h, message, wParam, lParam uintptr) uintptr {
 			if live {
 				toggleQuality()
 			}
+		case iconSound:
+			if live {
+				toggleSound()
+			}
 		default:
 			if g.homeAt(x) {
 				goHome()
@@ -1474,7 +1502,8 @@ func paintTabs(h uintptr) {
 		}
 	}
 	if live {
-		lit(iconBars, g.barsX, g.sendX, qualityShown)
+		lit(iconBars, g.barsX, g.soundX, qualityShown)
+		lit(iconSound, g.soundX, g.sendX, false)
 		lit(iconSend, g.sendX, g.fullX, false)
 		lit(iconFull, g.fullX, g.pinX, false)
 	}
@@ -1482,7 +1511,14 @@ func paintTabs(h uintptr) {
 	if qualityLevel(l) == 1 {
 		barInk = look.busy // a poor connection stands out
 	}
-	drawBars(hdc, g.barsX, iconTop, g.sendX, iconBottom, qualityLevel(l), barInk, look.faint)
+	drawBars(hdc, g.barsX, iconTop, g.soundX, iconBottom, qualityLevel(l), barInk, look.faint)
+	// The loudspeaker: crossed out, and fainter, while the remote PC's
+	// sound is off.
+	speaker, speakerInk := iconSpeaker, ink
+	if !checked(hAudio) {
+		speaker, speakerInk = iconSpeakerOff, look.faint
+	}
+	glyph(hdc, hFontIcon, speaker, g.soundX+sc(3), iconTop, g.sendX-sc(3), iconBottom, speakerInk)
 	glyph(hdc, hFontIcon, iconSendGlyph, g.sendX+sc(6), iconTop, g.sendX+sc(34), iconBottom, ink)
 	glyph(hdc, hFontIconSmall, iconChevronDown, g.sendX+sc(32), iconTop+sc(1), g.fullX-sc(6), iconBottom, ink)
 	icon := iconFullScreen
